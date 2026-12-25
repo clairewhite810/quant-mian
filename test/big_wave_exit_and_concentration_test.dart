@@ -292,7 +292,9 @@ void main() {
         low: 9.50,
         change: -5.0,
         bids: const [9.50],
+        bidVols: const [100],
         asks: const [9.51],
+        askVols: const [500],
       );
       final confirmedStop = ExitPolicy.evaluate(
         unrecoveredPos,
