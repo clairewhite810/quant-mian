@@ -1,0 +1,4 @@
+<resources>
+    <string name="local_broker_accessibility_label">量化终端本地协同</string>
+    <string name="local_broker_accessibility_description">仅在本人开启协同后识别同花顺前台交易页面，绑定并填写代码、限价及数量。页面数据只在本机处理；不读取密码、不点击买卖提交、不操作验证码，不会因授权自动交易。请本人核对真实账户、资金和可卖数量并最终提交。可随时在量化终端停止，或在系统设置关闭此服务。</string>
+</resources>

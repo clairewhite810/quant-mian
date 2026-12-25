@@ -1,0 +1,94 @@
+name: Publish Signed Quant Terminal APK
+on:
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: 'GitHub Release 草稿 ID'
+        required: true
+        type: string
+      apk_sha256:
+        description: '本机签名后的 APK SHA-256'
+        required: true
+        type: string
+
+concurrency:
+  group: quant-signed-apk-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify and publish the signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
+          SIGNING_CERT: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          PREVIOUS_CODE: ${{ vars.ANDROID_PREVIOUS_VERSION_CODE }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$SIGNING_CERT" =~ ^[a-f0-9]{64}$ ]]
+          source_version=$(python3 scripts/build_apk.py --check-source)
+          version=${source_version#Source version: }
+          build_code=${version##*+}
+          if [[ -n "$PREVIOUS_CODE" ]]; then
+            [[ "$PREVIOUS_CODE" =~ ^[1-9][0-9]*$ ]]
+            (( build_code > PREVIOUS_CODE ))
+          fi
+
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -e --arg version "$version" '
+              def parts: capture("^(?<name>[0-9]+\\.[0-9]+\\.[0-9]+)\\+(?<code>[0-9]+)$")
+                | {name: (.name | split(".") | map(tonumber)), code: (.code | tonumber)};
+              ($version | parts) as $new
+              | all(.[][] | select(.draft == false and .prerelease == false)
+                    | .tag_name | ltrimstr("v") | parts;
+                    .code < $new.code and .name < $new.name)
+            ' || {
+              echo "::error file=pubspec.yaml::可见版本和构建号都必须高于已发布的正式版"
+              exit 1
+            }
+
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID"
+          draft=$(gh api "$endpoint")
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "v$version" \
+            '.draft and .target_commitish == $sha and .tag_name == $tag' <<< "$draft"
+          existing_tag=$(git ls-remote --refs origin "refs/tags/v$version")
+          if [[ -n "$existing_tag" && "${existing_tag%%$'\t'*}" != "$GITHUB_SHA" ]]; then
+            echo 'Release tag already points to a different commit.'
+            exit 1
+          fi
+          prefix="quant-terminal-$version"
+          asset=$(jq -cer --arg prefix "$prefix" '
+            [.assets[] | select(.name == ($prefix + "-release.apk") or .name == ($prefix + "-update.apk"))]
+            | select(length == 1) | .[0]
+          ' <<< "$draft")
+          filename=$(jq -r .name <<< "$asset")
+          asset_id=$(jq -r .id <<< "$asset")
+          apk="$RUNNER_TEMP/$filename"
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$apk"
+          printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check
+          report=$(python3 scripts/build_apk.py --inspect-apk "$apk")
+          grep -Fx 'Application ID: com.quant.terminal.quant_mobile_app' <<< "$report"
+          grep -Fx "Version: ${version%+*} ($build_code)" <<< "$report"
+          grep -Fx "Certificate SHA-256: $SIGNING_CERT" <<< "$report"
+
+          release_url=$(gh api --method PATCH "$endpoint" -F draft=false -f make_latest=true --jq .html_url)
+          {
+            printf '### 正式版 %s\n\n' "$version"
+            printf '[在 Releases 下载 APK](%s)\n\n' "$release_url"
+            printf '%s\n' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,135 @@
+import '../market_models.dart';
+
+class MarketIndexDefinition {
+  final String name, category, code, emId, txId;
+  final MarketRegion region;
+  const MarketIndexDefinition(
+    this.name,
+    this.category,
+    this.code,
+    this.emId,
+    this.txId,
+    this.region,
+  );
+}
+
+const marketIndexCatalog = [
+  MarketIndexDefinition(
+    '上证指数',
+    'A股',
+    '000001',
+    '1.000001',
+    'sh000001',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '深证成指',
+    'A股',
+    '399001',
+    '0.399001',
+    'sz399001',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '创业板指',
+    'A股',
+    '399006',
+    '0.399006',
+    'sz399006',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '科创50',
+    'A股',
+    '000688',
+    '1.000688',
+    'sh000688',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '沪深300',
+    'A股',
+    '000300',
+    '1.000300',
+    'sh000300',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '上证50',
+    'A股',
+    '000016',
+    '1.000016',
+    'sh000016',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '中证500',
+    'A股',
+    '000905',
+    '1.000905',
+    'sh000905',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '中证1000',
+    'A股',
+    '000852',
+    '1.000852',
+    'sh000852',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '北证50',
+    'A股',
+    '899050',
+    '0.899050',
+    'bj899050',
+    MarketRegion.aShare,
+  ),
+  MarketIndexDefinition(
+    '恒生指数',
+    '港股',
+    'HSI',
+    '100.HSI',
+    'r_hkHSI',
+    MarketRegion.hkShare,
+  ),
+  MarketIndexDefinition(
+    '恒生科技',
+    '港股',
+    'HSTECH',
+    '100.HSTECH',
+    'r_hkHSTECH',
+    MarketRegion.hkShare,
+  ),
+  MarketIndexDefinition(
+    '道琼斯',
+    '美股',
+    '.DJI',
+    '100.DJIA',
+    'us.DJI',
+    MarketRegion.usShare,
+  ),
+  MarketIndexDefinition(
+    '纳斯达克综合',
+    '美股',
+    '.IXIC',
+    '100.NASDAQ',
+    'us.IXIC',
+    MarketRegion.usShare,
+  ),
+  MarketIndexDefinition(
+    '标普500',
+    '美股',
+    '.INX',
+    '100.SPX',
+    'us.INX',
+    MarketRegion.usShare,
+  ),
+  MarketIndexDefinition(
+      '上证红利', '红利', '000015', '1.000015', 'sh000015', MarketRegion.aShare),
+  MarketIndexDefinition(
+      '上证国债', '债券', '000012', '1.000012', 'sh000012', MarketRegion.aShare),
+  MarketIndexDefinition(
+      '上证基金指数', '基金', '000011', '1.000011', 'sh000011', MarketRegion.aShare),
+];

@@ -1,0 +1,24 @@
+{
+  "initial_capital": 100000.0,
+  "cash": 64953.24,
+  "peak_equity": 100000.0,
+  "currency_note": "初始演示账本；00700按面值计价，待接入实时HKD/CNY汇率",
+  "positions": [
+    {
+      "symbol": "r_hk00700",
+      "code": "00700",
+      "name": "腾讯控股",
+      "cat": "港股",
+      "currency": "HKD",
+      "is_t0": true,
+      "shares": 100,
+      "cost_price": 350.38,
+      "highest_price": 350.38,
+      "buy_fee": 8.76,
+      "entry_change": 2.7,
+      "buy_date": "2026-12-21",
+      "buy_time": "2026-12-21T10:52:33+08:00"
+    }
+  ],
+  "closed_trades": []
+}

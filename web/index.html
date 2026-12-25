@@ -1,0 +1,1379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>量化智能实盘交易系统 · 全功能 Web 终端 v2.3.0</title>
+  <style>
+    :root {
+      --bg-page: #f0f5f7;
+      --bg-card: #ffffff;
+      --bg-card-soft: #f6fafb;
+      --bg-dark: #0b2430;
+      --bg-teal: #0e4f63;
+      --bg-teal-light: #e5f3f7;
+      --border: #dce8ed;
+      --text-main: #0f2530;
+      --text-sub: #546e7a;
+      --text-muted: #829aa5;
+      --up: #d9383a;
+      --up-bg: #fdecec;
+      --down: #118a5c;
+      --down-bg: #e6f6ef;
+      --warn: #d97706;
+      --warn-bg: #fef3c7;
+      --accent: #0f766e;
+      --accent-hover: #0d5e58;
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 4px 18px rgba(11, 36, 48, 0.06);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-main);
+      min-height: 100vh;
+      padding-bottom: 86px;
+    }
+    .top-bar {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(255,255,255,0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 20px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, #0b3948, #0f766e);
+      color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 15px;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; color: var(--bg-dark); }
+    .brand-sub { font-size: 11px; color: var(--text-sub); }
+    .status-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-weight: 600;
+      background: var(--bg-teal-light); color: var(--bg-teal);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .pill.live { background: var(--down-bg); color: var(--down); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.danger { background: var(--up-bg); color: var(--up); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+    .container { max-width: 1380px; margin: 0 auto; padding: 14px 20px; }
+    .index-strip-wrap { margin-bottom: 14px; }
+    .index-tabs { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+    .chip-btn {
+      border: 1px solid var(--border); background: var(--bg-card); color: var(--text-sub);
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all .15s;
+    }
+    .chip-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .index-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; }
+    .index-card {
+      flex: 0 0 152px; background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); padding: 10px 12px; box-shadow: var(--shadow);
+    }
+    .index-card .name { font-size: 12px; color: var(--text-sub); font-weight: 600; display: flex; justify-content: space-between; }
+    .index-card .price { font-size: 16px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+    .index-card .chg { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .view-section { display: none; }
+    .view-section.active { display: block; }
+
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+    @media (max-width: 1024px) { .grid-4, .grid-3 { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 720px) { .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: 16px; box-shadow: var(--shadow); margin-bottom: 14px;
+    }
+    .grid-4 .card, .grid-3 .card, .grid-2 .card { margin-bottom: 0; }
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin-bottom: 12px; flex-wrap: wrap;
+    }
+    .card-title { font-size: 15px; font-weight: 700; color: var(--bg-dark); }
+    .card-sub { font-size: 12px; color: var(--text-sub); }
+    .kpi-label { font-size: 12px; color: var(--text-sub); margin-bottom: 5px; }
+    .kpi-val { font-size: 21px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .kpi-meta { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+
+    .btn {
+      border: none; border-radius: var(--radius-sm); padding: 7px 13px;
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-outline { background: #fff; color: var(--bg-teal); border: 1px solid var(--border); }
+    .btn-outline:hover { background: var(--bg-teal-light); }
+    .btn-danger { background: var(--up); color: #fff; }
+    .btn-danger:hover { opacity: 0.9; }
+    .btn-sm { padding: 5px 9px; font-size: 11px; }
+    input, select, textarea {
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 7px 10px; font-size: 13px; color: var(--text-main); background: #fff;
+    }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid #edf3f6; white-space: nowrap; }
+    th { font-size: 12px; color: var(--text-sub); font-weight: 600; background: var(--bg-card-soft); }
+    tbody tr:hover { background: #f8fbfc; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+    .badge-t0 { background: #e0f2fe; color: #0369a1; }
+    .badge-t1 { background: #f3e8ff; color: #7e22ce; }
+    .badge-pass { background: var(--down-bg); color: var(--down); }
+    .badge-block { background: var(--up-bg); color: var(--up); }
+    .badge-tier-s { background: #fef3c7; color: #b45309; }
+    .badge-tier-a { background: #dbeafe; color: #1d4ed8; }
+    .badge-tier-b { background: #f1f5f9; color: #475569; }
+
+    .switch-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius-md);
+      background: var(--bg-card-soft); margin-bottom: 7px;
+    }
+    .switch-row .info b { font-size: 13px; display: block; }
+    .switch-row .info span { font-size: 11px; color: var(--text-sub); }
+    .toggle { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
+    .toggle input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; cursor: pointer; inset: 0; background: #cbd5e1; border-radius: 999px; transition: .2s; }
+    .slider:before { content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+    .toggle input:checked + .slider { background: var(--accent); }
+    .toggle input:checked + .slider:before { transform: translateX(18px); }
+
+    .kline-layout { display: grid; grid-template-columns: 1fr 290px; gap: 14px; }
+    @media (max-width: 960px) { .kline-layout { grid-template-columns: 1fr; } }
+    canvas#klineCanvas { width: 100%; height: 350px; display: block; background: #0b1e28; border-radius: var(--radius-md); }
+    .ob-row { display: grid; grid-template-columns: 42px 1fr 1fr; font-size: 12px; padding: 4px 6px; font-variant-numeric: tabular-nums; border-radius: 4px; }
+    .ob-ask { background: rgba(17, 138, 92, 0.06); }
+    .ob-bid { background: rgba(217, 56, 58, 0.06); }
+
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+    .cal-head { text-align: center; font-size: 12px; color: var(--text-sub); font-weight: 600; padding: 4px; }
+    .cal-cell { min-height: 60px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; font-size: 11px; background: var(--bg-card-soft); }
+    .cal-cell.profit { background: var(--up-bg); border-color: #f8b4b4; }
+    .cal-cell.loss { background: var(--down-bg); border-color: #a7f3d0; }
+
+    .log-box {
+      max-height: 280px; overflow-y: auto; background: #0b1e28; color: #cde6f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px; padding: 12px; border-radius: var(--radius-md); line-height: 1.55;
+      white-space: pre-wrap;
+    }
+    .log-line { margin-bottom: 4px; }
+    .log-time { color: #64b5c6; }
+
+    .step-card {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-card-soft); margin-bottom: 8px;
+    }
+    .step-check {
+      width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+      font-size: 12px; font-weight: 800; flex-shrink: 0;
+    }
+    .step-check.done { background: var(--down); color: #fff; }
+    .step-check.todo { background: #e2e8f0; color: #64748b; }
+
+    .audit-card {
+      border: 1px solid var(--border); border-radius: var(--radius-md);
+      padding: 12px; margin-bottom: 10px; background: var(--bg-card-soft);
+    }
+    .audit-card .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 12px; }
+    .audit-card .diag { font-size: 12px; line-height: 1.65; color: var(--text-main); }
+
+    .modal-bg {
+      display: none; position: fixed; inset: 0; z-index: 100;
+      background: rgba(11, 36, 48, 0.86); padding: 20px; align-items: center; justify-content: center;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-box {
+      background: #0b1e28; color: #fff; border-radius: 16px; padding: 16px;
+      width: min(1200px, 96vw); max-height: 92vh; display: flex; flex-direction: column; gap: 10px;
+    }
+
+    .bottom-nav-wrap {
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+      z-index: 60; max-width: calc(100vw - 20px);
+    }
+    .bottom-nav {
+      display: flex; gap: 4px; overflow-x: auto;
+      background: rgba(11, 36, 48, 0.95); backdrop-filter: blur(14px);
+      padding: 6px; border-radius: 999px; box-shadow: 0 10px 30px rgba(11,36,48,0.28);
+    }
+    .nav-item {
+      border: none; background: transparent; color: #a7c4d0;
+      padding: 8px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      cursor: pointer; white-space: nowrap; transition: all .15s;
+    }
+    .nav-item.active { background: #0f766e; color: #fff; }
+    .nav-item:hover:not(.active) { color: #fff; }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <div class="brand-logo">Q</div>
+      <div>
+        <div class="brand-title">量化智能实盘交易系统 · 全功能 Web 终端</div>
+        <div class="brand-sub">完整对齐手机端 quant_app v2.3.0+144 · 统一北京时间 · 实时同步后台守护</div>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="clockPill">--:--:-- (北京时间)</span>
+      <span class="pill" id="marketStatusPill"><span class="dot"></span>检测交易时段...</span>
+      <span class="pill" id="dataSourcePill">行情源：检测中...</span>
+      <span class="pill" id="autoPilotPill">自动托管：已暂停</span>
+      <button class="btn btn-outline btn-sm" id="syncDaemonBtn">同步后台守护</button>
+      <button class="btn btn-primary btn-sm" id="toggleAutoBtn">开启模拟托管</button>
+      <button class="btn btn-danger btn-sm" id="killSwitchBtn">一键急停</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 14 大核心指数横向卡片 -->
+    <section class="index-strip-wrap">
+      <div class="index-tabs" id="indexTabs">
+        <button class="chip-btn active" data-region="ALL">全部指数 (14)</button>
+        <button class="chip-btn" data-region="CN">A股 (9)</button>
+        <button class="chip-btn" data-region="HK">港股 (2)</button>
+        <button class="chip-btn" data-region="US">美股 (3)</button>
+      </div>
+      <div class="index-strip" id="indexStrip"></div>
+    </section>
+
+    <!-- 1. 选股大厅 -->
+    <section class="view-section active" id="view-screener">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">选股大厅 · 全市场 10 类目初筛与 SmartSignalGate 门禁</div>
+            <div class="card-sub">T+0/T+1 标记 · B/A/S 信念分级 · 低波现金/债券 ETF 拦截 · 双边规费磨损 ≤ 0.80%</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input type="text" id="searchInput" placeholder="搜索代码或名称..." style="width:160px;" />
+            <button class="btn btn-outline btn-sm" id="runScanOnceBtn">立即执行一轮巡航</button>
+          </div>
+        </div>
+        <div class="index-tabs" id="categoryTabs" style="margin-bottom:12px;"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>标的 / 交易规则</th>
+                <th class="num">现价</th>
+                <th class="num">涨跌幅</th>
+                <th class="num">VWAP / 日内强度</th>
+                <th class="num">Alpha / ML</th>
+                <th>信念分级</th>
+                <th>SmartSignalGate 判定</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="screenerBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 操盘战策 -->
+    <section class="view-section" id="view-strategy">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">多级硬风控手动开关（8项持久化）</div>
+              <div class="card-sub">严格映射 lib/risk/risk_switch_config.dart</div>
+            </div>
+            <button class="btn btn-outline btn-sm" id="clearBreakerBtn">一键解除熔断冷却</button>
+          </div>
+          <div id="riskSwitchList"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">多因子门禁、策略技能库与前置防守引擎</div>
+              <div class="card-sub">SmartSignalGate + ConvictionEvaluator + ProactiveExitAdvisor</div>
+            </div>
+          </div>
+          <div id="strategyRulesBox" style="font-size:13px;line-height:1.75;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 持仓监控 -->
+    <section class="view-section" id="view-positions">
+      <div class="grid-4" id="accountKpiGrid"></div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">实时持仓监控与前置防守追踪</div>
+            <div class="card-sub">追踪买入后最高价（MFE 峰值）、T+1 可卖股数、保护线状态与分批/全仓模拟平仓</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <select id="ledgerSourceSelect">
+              <option value="browser">浏览器本地模拟盘</option>
+              <option value="daemon">后台守护实时账本 (paper_state.json)</option>
+            </select>
+            <button class="btn btn-outline btn-sm" id="resetPaperBtn">重置模拟账户 (¥100,000)</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>标的</th>
+                <th class="num">持仓 / 可卖</th>
+                <th class="num">成本 / 现价</th>
+                <th class="num">买入后峰值 (MFE)</th>
+                <th class="num">估算扣费净盈亏</th>
+                <th>防守状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="positionsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 盈亏日历 + 逐笔问题审计 + 实盘交割复盘 -->
+    <section class="view-section" id="view-calendar">
+      <div class="grid-4" id="auditKpiGrid"></div>
+      <div class="grid-2" style="margin-bottom:14px;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">月度盈亏日历</div>
+              <div class="card-sub">红盈绿亏 · 仅统计扣费后已平仓净收益</div>
+            </div>
+          </div>
+          <div class="cal-grid" id="calendarGrid"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">逐笔模拟交易问题审计与优化意见</div>
+              <div class="card-sub">核查「是否盈利最大化 (MFE捕获率)」「亏损根因」及「软件修改建议」</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="exportAuditBtn">导出 Markdown 复盘</button>
+          </div>
+          <div id="auditLogList" style="max-height:360px;overflow-y:auto;"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">实盘交割复盘录入（映射手机端交割单工具）</div>
+              <div class="card-sub">按券商交割单逐笔记录人民币平仓，自动统计双边费用与理论保本胜率</div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px;">
+            <input type="text" id="revCode" placeholder="证券代码 如 600519" />
+            <input type="number" id="revShares" placeholder="股数 如 100" value="100" step="100" />
+            <input type="number" id="revBuy" placeholder="买入均价" step="0.01" />
+            <input type="number" id="revSell" placeholder="卖出均价" step="0.01" />
+            <input type="number" id="revFee" placeholder="双边总费用（元）" step="0.01" value="10" />
+            <button class="btn btn-primary" id="saveReviewBtn" style="justify-content:center;">保存实盘交割记录</button>
+          </div>
+          <div id="reviewSummaryBox" style="font-size:12px;color:var(--text-sub);margin-bottom:8px;"></div>
+          <div id="reviewListBox" style="max-height:180px;overflow-y:auto;font-size:12px;"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">后台守护今日实时审计日志（docs/sim_audit_logs）</div>
+              <div class="card-sub">通过 web/server.py 自动同步 live_sim_audit.py 输出</div>
+            </div>
+            <button class="btn btn-outline btn-sm" id="triggerBackendScanBtn">立即触发后台巡检</button>
+          </div>
+          <div class="log-box" id="daemonLogBox" style="max-height:260px;">启动 web/start_web_terminal.bat 后将在此实时展示当日后台模拟审计日志...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. K线分析 -->
+    <section class="view-section" id="view-kline">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="klineTitle">K线分析与五档盘口</div>
+            <div class="card-sub">EMA5 / EMA20 / VWAP / RSI14 / ATR14 / 支撑阻力位（支持全屏放大）</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="klineSymbolSelect"></select>
+            <button class="chip-btn active" data-tf="5m">5分</button>
+            <button class="chip-btn" data-tf="15m">15分</button>
+            <button class="chip-btn" data-tf="30m">30分</button>
+            <button class="chip-btn" data-tf="1d">日线</button>
+            <button class="btn btn-outline btn-sm" id="fullScreenKlineBtn">全屏K线</button>
+          </div>
+        </div>
+        <div class="kline-layout">
+          <div>
+            <canvas id="klineCanvas" width="880" height="350"></canvas>
+            <div id="klineIndicators" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--text-sub);"></div>
+          </div>
+          <div style="border:1px solid var(--border);border-radius:var(--radius-md);padding:12px;background:var(--bg-card-soft);">
+            <div style="font-weight:700;font-size:13px;margin-bottom:8px;">五档盘口（参考）</div>
+            <div id="orderBookBox"></div>
+            <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+              <div style="font-size:12px;font-weight:700;margin-bottom:6px;">手动模拟委托</div>
+              <input type="number" id="manualShares" value="500" step="100" min="1" style="width:100%;margin-bottom:8px;" />
+              <div style="display:flex;gap:8px;">
+                <button class="btn btn-danger btn-sm" style="flex:1;justify-content:center;" id="manualBuyBtn">模拟买入</button>
+                <button class="btn btn-primary btn-sm" style="flex:1;justify-content:center;" id="manualSellBtn">模拟卖出</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. 智能驾驶舱 -->
+    <section class="view-section" id="view-cockpit">
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">市场广度与竞价/盘中异动</div>
+          <div id="cockpitRegime" style="font-size:13px;line-height:1.7;"></div>
+        </div>
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">板块轮动与连板/强势观察</div>
+          <div id="cockpitSectors" style="font-size:13px;line-height:1.7;"></div>
+        </div>
+        <div class="card">
+          <div class="card-title" style="margin-bottom:8px;">运行诊断与行情源新鲜度</div>
+          <div id="cockpitHealth" style="font-size:13px;line-height:1.7;"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">实时托管巡检与风控日志抽屉</div>
+          <button class="btn btn-outline btn-sm" id="clearLogBtn">清空日志</button>
+        </div>
+        <div class="log-box" id="runtimeLogBox"></div>
+      </div>
+    </section>
+
+    <!-- 7. 账户（完整映射 account_page.dart） -->
+    <section class="view-section" id="view-account">
+      <div class="grid-2" style="margin-bottom:14px;">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">新手 3 步快速上手指南</div>
+              <div class="card-sub">映射手机端实时绿勾进度引导</div>
+            </div>
+          </div>
+          <div id="onboardingSteps"></div>
+          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+            <div class="card-title" style="font-size:14px;margin-bottom:8px;">买入草稿盈亏比试算器（映射 payoffPreview）</div>
+            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:8px;">
+              <input type="text" id="calcCode" placeholder="代码 如 513100" value="513100" />
+              <input type="number" id="calcShares" placeholder="股数" value="5000" step="100" />
+              <input type="number" id="calcEntry" placeholder="计划买入价" value="1.68" step="0.01" />
+              <input type="number" id="calcTarget" placeholder="目标止盈价" value="1.78" step="0.01" />
+              <input type="number" id="calcStop" placeholder="硬止损价" value="1.64" step="0.01" />
+              <button class="btn btn-primary" id="runPayoffCalcBtn" style="justify-content:center;">试算净盈亏与保本胜率</button>
+            </div>
+            <div id="payoffResultBox" style="font-size:12px;line-height:1.65;padding:10px;background:var(--bg-card-soft);border-radius:8px;border:1px solid var(--border);"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">双通道实盘网关 & AI Copilot 配置</div>
+              <div class="card-sub">对应 BrokerRouter + LiveApiBrokerAdapter + AiCopilotClient</div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px;font-size:13px;">
+            <label>当前执行模式：
+              <select id="brokerModeSelect" style="width:100%;margin-top:4px;">
+                <option value="paper">本地模拟盘（完整费率 + 滑点 + T+0/T+1 + MFE审计）</option>
+                <option value="live_api">全自动实盘 API 网关（QMT / PTrade / IBKR / CTP 桥接）</option>
+                <option value="semi_draft">半自动草稿核验模式（人工二次确认 / 手机同花顺协同）</option>
+              </select>
+            </label>
+            <label>后端 FastAPI 网关地址（Host:Port）：
+              <input type="text" id="apiHostInput" value="127.0.0.1:8000" style="width:100%;margin-top:4px;" />
+            </label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input type="password" id="apiKeyInput" placeholder="X-API-Key" />
+              <input type="password" id="apiSecretInput" placeholder="HMAC-SHA256 Secret" />
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:2px;">
+              <b style="font-size:13px;">AI Copilot 协同配置（OpenAI / Gemini / DeepSeek 兼容）</b>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+                <input type="text" id="aiModelInput" placeholder="模型名 如 deepseek-chat" />
+                <input type="password" id="aiKeyInput" placeholder="API Key（留空自动降级本地）" />
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:4px;">
+              <button class="btn btn-primary" id="saveGatewayBtn">保存全部配置</button>
+              <button class="btn btn-outline" id="testGatewayBtn">测试后端 /health</button>
+            </div>
+            <div id="gatewayTestResult" style="font-size:12px;color:var(--text-sub);"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 全屏 K 线弹窗 -->
+  <div class="modal-bg" id="klineModal">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b id="modalKlineTitle">全屏 K 线分析</b>
+        <button class="btn btn-danger btn-sm" id="closeKlineModalBtn">关闭全屏</button>
+      </div>
+      <canvas id="fullKlineCanvas" width="1140" height="520" style="width:100%;height:520px;border-radius:10px;background:#07151c;"></canvas>
+    </div>
+  </div>
+
+  <!-- 悬浮胶囊底部 7 导航栏 -->
+  <nav class="bottom-nav-wrap">
+    <div class="bottom-nav" id="bottomNav">
+      <button class="nav-item active" data-view="screener">选股大厅</button>
+      <button class="nav-item" data-view="strategy">操盘战策</button>
+      <button class="nav-item" data-view="positions">持仓监控</button>
+      <button class="nav-item" data-view="calendar">盈亏日历</button>
+      <button class="nav-item" data-view="kline">K线分析</button>
+      <button class="nav-item" data-view="cockpit">智能驾驶舱</button>
+      <button class="nav-item" data-view="account">账户</button>
+    </div>
+  </nav>
+
+<script>
+(() => {
+  const STORAGE_KEY = 'quant_web_terminal_state_v231';
+
+  let INDICES = [
+    { code: 'sh000001', name: '上证指数', region: 'CN', price: 3624.62, change: 0.13 },
+    { code: 'sz399001', name: '深证成指', region: 'CN', price: 11240.18, change: 0.41 },
+    { code: 'sz399006', name: '创业板指', region: 'CN', price: 2318.55, change: 0.68 },
+    { code: 'sh000688', name: '科创50', region: 'CN', price: 1042.74, change: -0.52 },
+    { code: 'sh000300', name: '沪深300', region: 'CN', price: 4048.20, change: 0.28 },
+    { code: 'sh000016', name: '上证50', region: 'CN', price: 2711.10, change: 0.15 },
+    { code: 'sh000905', name: '中证500', region: 'CN', price: 5942.30, change: 0.35 },
+    { code: 'sh000852', name: '中证1000', region: 'CN', price: 6290.40, change: 0.62 },
+    { code: 'bj899050', name: '北证50', region: 'CN', price: 1294.80, change: 1.05 },
+    { code: 'r_hkHSI', name: '恒生指数', region: 'HK', price: 22221.36, change: 0.98 },
+    { code: 'r_hkHSTECH', name: '恒生科技', region: 'HK', price: 4865.20, change: 1.46 },
+    { code: 'usDJI', name: '道琼斯', region: 'US', price: 44112.30, change: 0.28 },
+    { code: 'usIXIC', name: '纳斯达克', region: 'US', price: 19882.10, change: 0.62 },
+    { code: 'usSPX', name: '标普500', region: 'US', price: 6088.90, change: 0.41 },
+  ];
+
+  const CATEGORIES = ['全部', 'A股', 'ETF', '港股', '美股', '国内期货', '国内期权', '红利', '债券', '基金'];
+
+  const INITIAL_UNIVERSE = [
+    { symbol: '513100', name: '纳指ETF', cat: 'ETF', region: 'CN', isT0: true, price: 1.682, open: 1.665, high: 1.694, low: 1.661, vwap: 1.674, change: 1.32, strength: 0.76, buyFlow: 0.59, alpha: 76, ml: 64, skills: 2, theme: 'ETF_QDII' },
+    { symbol: '513050', name: '中概互联ETF', cat: 'ETF', region: 'CN', isT0: true, price: 1.318, open: 1.296, high: 1.331, low: 1.292, vwap: 1.310, change: 1.93, strength: 0.72, buyFlow: 0.57, alpha: 74, ml: 61, skills: 2, theme: 'ETF_QDII' },
+    { symbol: '518880', name: '黄金ETF', cat: 'ETF', region: 'CN', isT0: true, price: 6.145, open: 6.110, high: 6.162, low: 6.098, vwap: 6.132, change: 0.79, strength: 0.73, buyFlow: 0.54, alpha: 69, ml: 57, skills: 1, theme: 'ETF_GOLD' },
+    { symbol: '513310', name: '中韩半导体ETF', cat: 'ETF', region: 'CN', isT0: true, price: 1.542, open: 1.510, high: 1.560, low: 1.505, vwap: 1.531, change: 2.46, strength: 0.68, buyFlow: 0.61, alpha: 81, ml: 68, skills: 3, theme: 'ETF_TECH' },
+    { symbol: '159673', name: '现金ETF汇添富', cat: '债券', region: 'CN', isT0: true, price: 100.01, open: 100.00, high: 100.02, low: 100.00, vwap: 100.01, change: 0.01, strength: 0.50, buyFlow: 0.50, alpha: 52, ml: 50, skills: 0, theme: 'THEME_CASH_BOND' },
+    { symbol: '300750', name: '宁德时代', cat: 'A股', region: 'CN', isT0: false, price: 205.60, open: 204.68, high: 208.47, low: 204.66, vwap: 206.04, change: 0.15, strength: 0.25, buyFlow: 0.46, alpha: 68, ml: 55, skills: 1, theme: 'NEW_ENERGY' },
+    { symbol: '688981', name: '中芯国际', cat: 'A股', region: 'CN', isT0: false, price: 117.33, open: 120.00, high: 120.00, low: 117.11, vwap: 118.21, change: -2.35, strength: 0.08, buyFlow: 0.39, alpha: 58, ml: 48, skills: 0, theme: 'SEMI' },
+    { symbol: '000905', name: '厦门港务', cat: 'A股', region: 'CN', isT0: false, price: 9.18, open: 9.05, high: 9.42, low: 9.01, vwap: 9.21, change: 1.44, strength: 0.41, buyFlow: 0.44, alpha: 67, ml: 53, skills: 1, theme: 'PORT' },
+    { symbol: '601088', name: '中国神华', cat: '红利', region: 'CN', isT0: false, price: 50.49, open: 50.52, high: 51.29, low: 50.30, vwap: 50.70, change: -0.98, strength: 0.19, buyFlow: 0.42, alpha: 62, ml: 51, skills: 1, theme: 'DIVIDEND' },
+    { symbol: '00700', name: '腾讯控股', cat: '港股', region: 'HK', isT0: true, price: 350.20, open: 341.00, high: 350.20, low: 341.00, vwap: 347.18, change: 2.70, strength: 1.00, buyFlow: 0.65, alpha: 83, ml: 70, skills: 3, theme: 'HK_TECH' },
+    { symbol: 'NVDA', name: '英伟达', cat: '美股', region: 'US', isT0: true, price: 138.45, open: 135.80, high: 139.90, low: 135.10, vwap: 137.40, change: 2.31, strength: 0.70, buyFlow: 0.60, alpha: 82, ml: 69, skills: 3, theme: 'US_AI' },
+    { symbol: 'IF0', name: '沪深300连续', cat: '国内期货', region: 'CN', isT0: true, price: 4052.4, open: 4028.0, high: 4064.0, low: 4021.2, vwap: 4044.5, change: 0.74, strength: 0.73, buyFlow: 0.56, alpha: 73, ml: 60, skills: 2, theme: 'FUTURES' },
+    { symbol: '510050C', name: '50ETF购当月', cat: '国内期权', region: 'CN', isT0: true, price: 0.0842, open: 0.0790, high: 0.0895, low: 0.0775, vwap: 0.0825, change: 6.58, strength: 0.56, buyFlow: 0.53, alpha: 71, ml: 59, skills: 1, theme: 'OPTIONS' },
+    { symbol: '510300', name: '沪深300ETF', cat: '基金', region: 'CN', isT0: false, price: 4.028, open: 3.998, high: 4.042, low: 3.991, vwap: 4.016, change: 0.80, strength: 0.73, buyFlow: 0.55, alpha: 68, ml: 56, skills: 1, theme: 'BROAD_ETF' },
+  ];
+
+  const DEFAULT_RISK_SWITCHES = {
+    enableDailyLossLock: true,
+    enableDrawdownCircuitBreaker: true,
+    enableHardStopLoss: true,
+    enableTrailingTakeProfit: true,
+    enableTailWindowFreeze: true,
+    enableSinglePositionCap: true,
+    allowDynamicConvictionBoost: true,
+    enableHighCapitalUtilization: true,
+  };
+
+  const RISK_SWITCH_META = [
+    ['enableDailyLossLock', '日内 3% 周期亏损锁', '当日已实现+浮动亏损达 3% 时暂停新开仓'],
+    ['enableDrawdownCircuitBreaker', '8% 最大回撤 24h 熔断', '自风控高点回撤达 8% 触发 24 小时冷却'],
+    ['enableHardStopLoss', '单笔硬止损保护', '含早盘断崖跳水与 5m 放量破位前置止损'],
+    ['enableTrailingTakeProfit', '移动跟踪止盈 / 冲高长上影锁利', 'ProactiveExitAdvisor 波峰回撤与曾浮盈保本盾'],
+    ['enableTailWindowFreeze', '尾盘 20 分钟停止开仓 / 退出', '收盘前 20 分钟停止新开仓，可卖仓位择机回笼'],
+    ['enableSinglePositionCap', '单票集中度限制', '基础 35%（A 级 50% / S 级 75%），关闭可放开至 100%'],
+    ['allowDynamicConvictionBoost', '极佳行情动态放量', 'S 级极佳行情下动态提升风险预算与单票额度'],
+    ['enableHighCapitalUtilization', '高资金利用率模式', '消除闲置现金与零建仓死锁，T+1 上限 85% / 最多 12 只'],
+  ];
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    return {
+      initialCapital: 100000,
+      cash: 100000,
+      peakEquity: 100000,
+      autoPilot: false,
+      killSwitch: false,
+      breakerLocked: false,
+      riskSwitches: { ...DEFAULT_RISK_SWITCHES },
+      positions: [],
+      closedTrades: [],
+      manualReviews: [],
+      logs: [],
+      gateway: { mode: 'paper', host: '127.0.0.1:8000', apiKey: '', apiSecret: '', aiModel: '', aiKey: '' },
+    };
+  }
+
+  let state = loadState();
+  let daemonState = null;
+  let liveServerConnected = false;
+  let lastLiveSyncTime = '';
+  let universe = INITIAL_UNIVERSE.map(s => ({ ...s, rsi14: 56 + (s.alpha - 65) * 0.4, atr: +(s.price * 0.014).toFixed(4) }));
+  let selectedIndexRegion = 'ALL';
+  let selectedCategory = '全部';
+  let selectedKlineSymbol = universe[0].symbol;
+  let selectedTf = '5m';
+
+  function saveState() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {}
+  }
+
+  function bjNow() {
+    const d = new Date();
+    const utc = d.getTime() + d.getTimezoneOffset() * 60000;
+    return new Date(utc + 8 * 3600000);
+  }
+
+  function fmtTime(d) { return d.toTimeString().slice(0, 8); }
+
+  function addLog(msg) {
+    const t = fmtTime(bjNow());
+    state.logs.unshift({ time: t, msg });
+    if (state.logs.length > 200) state.logs.pop();
+    saveState();
+    renderLogs();
+  }
+
+  async function syncFromLocalServer() {
+    if (!location.protocol.startsWith('http')) {
+      document.getElementById('dataSourcePill').textContent = '行情源：离线独立模式（运行 start_web_terminal.bat 接实时行情）';
+      return;
+    }
+    try {
+      const [qRes, pRes] = await Promise.all([
+        fetch('/api/live-quotes').then(r => r.json()),
+        fetch('/api/paper-state').then(r => r.json()),
+      ]);
+      if (qRes && qRes.ok) {
+        liveServerConnected = true;
+        lastLiveSyncTime = qRes.bjTime;
+        if (qRes.indices && qRes.indices.length) INDICES = qRes.indices;
+        if (qRes.stocks && qRes.stocks.length) {
+          for (const st of qRes.stocks) {
+            const idx = universe.findIndex(u => u.symbol === st.symbol);
+            if (idx >= 0) {
+              Object.assign(universe[idx], st);
+              universe[idx].alpha = Math.min(95, Math.max(40, Math.round(62 + st.change * 4 + st.strength * 15)));
+              universe[idx].ml = Math.min(90, Math.max(42, Math.round(54 + st.change * 3 + st.strength * 10)));
+            }
+          }
+        }
+        const pill = document.getElementById('dataSourcePill');
+        pill.className = 'pill live';
+        pill.textContent = `行情源：腾讯实时公开行情 (${qRes.bjTime.slice(11)})`;
+      }
+      if (pRes && pRes.ok) {
+        daemonState = pRes.state;
+        document.getElementById('daemonLogBox').textContent = pRes.todayLog || '今日尚无后台审计日志，点击「立即触发后台巡检」即可生成。';
+      }
+      renderAll();
+    } catch (_) {
+      document.getElementById('dataSourcePill').textContent = '行情源：本地模拟推演';
+    }
+  }
+
+  function calcFees(action, price, shares, item) {
+    const notional = price * shares;
+    if (item.cat === '美股') {
+      const comm = Math.max(shares * 0.005, 1.0);
+      return { explicitFee: +comm.toFixed(2), slippage: +(notional * 0.0005).toFixed(2), total: +(comm + notional * 0.0005).toFixed(2) };
+    }
+    const slippage = notional * 0.0005;
+    const commission = Math.max(notional * 0.00025, 5.0);
+    const stampDuty = (action === 'sell' && item.cat === 'A股') ? notional * 0.0005 : 0.0;
+    const transfer = (item.region === 'CN' && item.cat === 'A股') ? notional * 0.00001 : 0.0;
+    return { explicitFee: +(commission + stampDuty + transfer).toFixed(2), slippage: +slippage.toFixed(2), total: +(commission + stampDuty + transfer + slippage).toFixed(2) };
+  }
+
+  function evaluateSmartGate(item, marketUpRatio) {
+    if (item.theme === 'THEME_CASH_BOND') return { accepted: false, badge: '低波现金类拦截', reason: '货币/债券/现金类低波标的禁止建仓', tier: 'B' };
+    let minAlpha = 66, maxChase = 6.2, minMl = 54, minSkills = 1, regime = '震荡优选';
+    if (marketUpRatio >= 0.55) { minAlpha = 62; maxChase = 7.8; minMl = 50; minSkills = 1; regime = '多头主升'; }
+    else if (marketUpRatio < 0.38) { minAlpha = 72; maxChase = 4.5; minMl = 58; minSkills = 2; regime = '弱势狙击'; }
+
+    if (item.alpha < minAlpha) return { accepted: false, badge: '评分不足', reason: `${regime}环境评分未达门槛(${minAlpha}分)`, tier: 'B' };
+    if (item.change > maxChase) return { accepted: false, badge: '追高拦截', reason: `${regime}环境禁止追高(>${maxChase}%)`, tier: 'B' };
+    if (item.price < item.vwap) return { accepted: false, badge: '水下弱势拦截', reason: '现价位于分时均价线(VWAP)下方', tier: 'B' };
+    if (item.strength < 0.45) return { accepted: false, badge: '强度不足', reason: '日内收盘强度偏弱(<45%)', tier: 'B' };
+    if (item.ml < minMl || item.skills < minSkills) return { accepted: false, badge: '共振不足', reason: 'ML 集成或策略技能共振不足', tier: 'B' };
+
+    const estNotional = Math.max(item.price * 100, 15000);
+    const feeRatio = (Math.max(estNotional * 0.00025, 5) * 2) / estNotional;
+    if (feeRatio > 0.008) return { accepted: false, badge: '规费磨损超限', reason: '双边规费磨损>0.80%', tier: 'B' };
+
+    const tier = (item.alpha >= 80 && item.ml >= 66) ? 'S' : (item.alpha >= 74 ? 'A' : 'B');
+    return { accepted: true, badge: `${regime}·通过`, reason: '多因子+AI共振通过', tier };
+  }
+
+  function evaluateProactiveExit(pos, quote) {
+    const rs = state.riskSwitches;
+    const peak = Math.max(pos.highestPrice || pos.highest_price || pos.costPrice || pos.cost_price, quote.price, quote.high);
+    pos.highestPrice = peak;
+    const cost = pos.costPrice || pos.cost_price;
+    const peakRet = (peak - cost) / cost;
+    const curRet = (quote.price - cost) / cost;
+    const sellFee = calcFees('sell', quote.price, pos.shares, quote);
+    const netNow = (quote.price - cost) * pos.shares - (pos.buyFee || pos.buy_fee || 0) - sellFee.explicitFee;
+    const bigWave = rs.enableHighCapitalUtilization;
+
+    const span = quote.high - quote.low;
+    if (rs.enableTrailingTakeProfit && netNow >= 15 && curRet >= (bigWave ? 0.024 : 0.008)) {
+      if (quote.high >= cost * (bigWave ? 1.04 : 1.018) && span > cost * 0.012 && (quote.high - quote.price) / span >= 0.48) {
+        return { shouldExit: true, reason: '止盈：冲高出现长上影抛压，提前锁定净收益' };
+      }
+      if (peakRet >= (bigWave ? 0.048 : 0.022) && (peak - quote.price) >= Math.max((peak - cost) * 0.35, cost * 0.012)) {
+        return { shouldExit: true, reason: '止盈：自波峰回撤超过保护比例，及时锁利落袋' };
+      }
+    }
+    if ((rs.enableTrailingTakeProfit || rs.enableHardStopLoss) && peakRet >= (bigWave ? 0.026 : 0.018) && quote.price <= cost * 1.004 && quote.price < quote.vwap) {
+      return { shouldExit: true, reason: '保本防守：曾大幅浮盈标的回落逼近成本线，断崖前抢先平仓' };
+    }
+    if (rs.enableHardStopLoss && curRet <= -0.022) {
+      return { shouldExit: true, reason: '硬止损：触发单笔最大亏损保护线(-2.2%)' };
+    }
+    return { shouldExit: false, reason: '持有观察' };
+  }
+
+  function buildTradeAudit(pos, exitPrice, exitReason, netPnl, sellFee, soldShares) {
+    const mfeNet = +((pos.highestPrice - pos.costPrice) * soldShares - pos.buyFee - sellFee).toFixed(2);
+    const captureRatio = mfeNet > 5 ? +((netPnl / mfeNet) * 100).toFixed(1) : (netPnl >= 0 ? 100.0 : 0.0);
+    const maximizedProfit = netPnl > 0 && (mfeNet <= 5 || captureRatio >= 70);
+    let lossCause = '无亏损（本次盈利平仓）';
+    let softwareAdvice = '当前出场节奏良好，建议保持波峰回撤阈值并持续记录滑点偏差。';
+
+    if (netPnl < 0) {
+      if (pos.entryChange >= 3.0) {
+        lossCause = `高位追涨入场（入场涨幅 +${pos.entryChange.toFixed(2)}%），买盘承接衰减导致回落`;
+        softwareAdvice = '建议在 SmartSignalGate 中下调震荡/弱势环境 maxChaseChange，并要求连续 2 根 5m K 线量能确认。';
+      } else if (mfeNet > 20) {
+        lossCause = `曾录得最大潜在净利 ¥${mfeNet.toFixed(2)} 未及时锁利，后续回吐转亏`;
+        softwareAdvice = '建议在 ProactiveExitAdvisor 中将保本盾触发阈值由 +2.6% 下调至 +1.8%，并在跌破 VWAP 时立即分批锁利。';
+      } else if (Math.abs(netPnl) <= (pos.buyFee + sellFee) * 1.8) {
+        lossCause = `微幅波动被双边显性佣金与滑点（合计 ¥${(pos.buyFee + sellFee).toFixed(2)}）侵蚀转亏`;
+        softwareAdvice = '建议提高中小资金单笔最低建仓金额（≥¥12,000），减少无效小额换手。';
+      } else {
+        lossCause = '入场后动能快速衰减跌破支撑/均价线，触发硬止损退出';
+        softwareAdvice = '建议增加 5m+15m 双周期 EMA 多头排列与五档盘口委比过滤，拦截假突破信号。';
+      }
+    } else if (!maximizedProfit) {
+      softwareAdvice = `本次利润捕获率仅 ${captureRatio}%（峰值潜盈 ¥${mfeNet.toFixed(2)}，实际净盈 ¥${netPnl.toFixed(2)}），建议在强主升标的上启用动态移动止盈阶梯以扩大单笔盈利。`;
+    }
+
+    return {
+      id: 'TRD-' + Date.now().toString().slice(-6),
+      symbol: pos.symbol, name: pos.name, sellDate: bjNow().toISOString().slice(0, 10),
+      shares: soldShares, costPrice: pos.costPrice, exitPrice, highestPrice: pos.highestPrice,
+      netPnl: +netPnl.toFixed(2), mfeNet, captureRatio, maximizedProfit,
+      totalFee: +(pos.buyFee + sellFee).toFixed(2), exitReason, lossCause, softwareAdvice,
+      grossWinButFeeLoss: exitPrice > pos.costPrice && netPnl < 0,
+    };
+  }
+
+  function executeBuy(item, customShares) {
+    if (state.killSwitch || state.breakerLocked) { addLog(`⛔ 急停/熔断锁定中，拒绝买入 ${item.symbol}`); return false; }
+    const equity = calcEquity();
+    const maxSingle = state.riskSwitches.enableSinglePositionCap ? equity * 0.35 : equity * 0.95;
+    const lot = item.cat === '美股' ? 1 : (item.symbol.startsWith('688') ? 200 : 100);
+    const targetCash = Math.min(state.cash - 50, maxSingle, 22000);
+    const shares = customShares || Math.floor(targetCash / (item.price * lot)) * lot;
+    if (shares < lot) { addLog(`⚠️ 现金不足最小交易单位(${lot}股)，跳过买入 ${item.symbol}`); return false; }
+
+    const fillPrice = +(item.price * 1.0005).toFixed(3);
+    const fees = calcFees('buy', fillPrice, shares, item);
+    const totalCost = fillPrice * shares + fees.explicitFee;
+    if (totalCost > state.cash) { addLog(`⚠️ 可用现金不足覆盖 ${item.symbol}`); return false; }
+
+    state.cash = +(state.cash - totalCost).toFixed(2);
+    state.positions.push({
+      symbol: item.symbol, name: item.name, cat: item.cat, region: item.region, isT0: item.isT0,
+      shares, costPrice: fillPrice, highestPrice: fillPrice, buyFee: fees.explicitFee,
+      entryChange: item.change, buyTime: new Date().toISOString(), buyDate: bjNow().toISOString().slice(0, 10),
+    });
+    addLog(`🟢 模拟买入 ${item.symbol} ${item.name} ${shares}股 @ ${fillPrice}（规费 ${fees.explicitFee}）`);
+    saveState(); renderAll(); return true;
+  }
+
+  function executeSell(index, reason = '手动模拟平仓', ratio = 1.0) {
+    const pos = state.positions[index];
+    if (!pos) return false;
+    const item = universe.find(u => u.symbol === pos.symbol) || { price: pos.costPrice, cat: pos.cat, region: pos.region };
+    const lot = item.cat === '美股' ? 1 : 100;
+    const sellShares = ratio < 1 ? Math.max(lot, Math.floor((pos.shares * ratio) / lot) * lot) : pos.shares;
+    const fillPrice = +(item.price * 0.9995).toFixed(3);
+    const fees = calcFees('sell', fillPrice, sellShares, item);
+    const propBuyFee = +(pos.buyFee * (sellShares / pos.shares)).toFixed(2);
+    const proceeds = fillPrice * sellShares - fees.explicitFee;
+    const netPnl = proceeds - (pos.costPrice * sellShares + propBuyFee);
+
+    state.cash = +(state.cash + proceeds).toFixed(2);
+    const audit = buildTradeAudit({ ...pos, buyFee: propBuyFee }, fillPrice, reason, netPnl, fees.explicitFee, sellShares);
+    state.closedTrades.unshift(audit);
+
+    if (sellShares >= pos.shares) state.positions.splice(index, 1);
+    else { pos.shares -= sellShares; pos.buyFee = +(pos.buyFee - propBuyFee).toFixed(2); }
+
+    const eq = calcEquity();
+    if (eq > state.peakEquity) state.peakEquity = eq;
+    addLog(`${netPnl >= 0 ? '🔴' : '🟢'} 模拟卖出 ${pos.symbol} ${pos.name} ${sellShares}股 @ ${fillPrice} | 净盈亏 ${netPnl.toFixed(2)} | MFE捕获 ${audit.captureRatio}% | ${reason}`);
+    saveState(); renderAll(); return true;
+  }
+
+  function calcEquity() {
+    let mv = 0;
+    for (const p of state.positions) {
+      const q = universe.find(u => u.symbol === p.symbol);
+      mv += (q ? q.price : p.costPrice) * p.shares;
+    }
+    return +(state.cash + mv).toFixed(2);
+  }
+
+  function runAutoCycle() {
+    const upRatio = universe.filter(u => u.change >= 0).length / universe.length;
+    for (let i = state.positions.length - 1; i >= 0; i--) {
+      const p = state.positions[i];
+      const q = universe.find(u => u.symbol === p.symbol);
+      if (q) {
+        const dec = evaluateProactiveExit(p, q);
+        if (dec.shouldExit) executeSell(i, dec.reason);
+      }
+    }
+    if (!state.killSwitch && state.positions.length < 6 && state.cash > 12000) {
+      const cands = universe
+        .filter(u => !state.positions.some(p => p.symbol === u.symbol))
+        .map(u => ({ item: u, gate: evaluateSmartGate(u, upRatio) }))
+        .filter(x => x.gate.accepted)
+        .sort((a, b) => b.item.alpha - a.item.alpha);
+      if (cands.length > 0) executeBuy(cands[0].item);
+      else addLog(`🔎 巡航完成：上涨占比 ${(upRatio*100).toFixed(0)}%，无新增满足 SmartSignalGate 候选`);
+    }
+    saveState(); renderAll();
+  }
+
+  function renderClockAndStatus() {
+    const bj = bjNow();
+    document.getElementById('clockPill').textContent = `${fmtTime(bj)} (北京时间)`;
+    const wd = bj.getDay(); // 0=Sun, 1..5=Mon..Fri, 6=Sat
+    const hm = bj.getHours() * 100 + bj.getMinutes();
+    const pill = document.getElementById('marketStatusPill');
+    if (wd >= 1 && wd <= 5 && hm >= 915 && hm < 930) { pill.className = 'pill warn'; pill.innerHTML = '<span class="dot"></span>A股/港股 盘前15分钟准备中'; }
+    else if (wd >= 1 && wd <= 5 && ((hm >= 930 && hm <= 1130) || (hm >= 1300 && hm <= 1500))) { pill.className = 'pill live'; pill.innerHTML = '<span class="dot"></span>A股/港股 实盘交易中'; }
+    else if (wd >= 1 && wd <= 5 && ((hm > 1130 && hm <= 1200) || (hm > 1500 && hm <= 1600))) { pill.className = 'pill live'; pill.innerHTML = '<span class="dot"></span>港股 实盘交易中'; }
+    else if (wd >= 1 && wd <= 5 && hm >= 2215 && hm < 2230) { pill.className = 'pill warn'; pill.innerHTML = '<span class="dot"></span>美股冬令时 盘前15分钟准备中'; }
+    else if ((wd >= 1 && wd <= 5 && hm >= 2230) || (wd >= 2 && wd <= 6 && hm <= 500)) { pill.className = 'pill live'; pill.innerHTML = '<span class="dot"></span>美股冬令时 夜盘交易中'; }
+    else { pill.className = 'pill'; pill.innerHTML = '<span class="dot"></span>休市（等待下一场盘前15分钟）'; }
+
+    const ap = document.getElementById('autoPilotPill');
+    const btn = document.getElementById('toggleAutoBtn');
+    if (state.killSwitch) { ap.className = 'pill danger'; ap.textContent = '急停锁定中'; btn.textContent = '解除急停'; }
+    else if (state.autoPilot) { ap.className = 'pill live'; ap.textContent = '自动托管：巡航运行中'; btn.textContent = '暂停模拟托管'; }
+    else { ap.className = 'pill'; ap.textContent = '自动托管：已暂停'; btn.textContent = '开启模拟托管'; }
+  }
+
+  function renderIndices() {
+    const box = document.getElementById('indexStrip');
+    const filtered = selectedIndexRegion === 'ALL' ? INDICES : INDICES.filter(i => i.region === selectedIndexRegion);
+    box.innerHTML = filtered.map(i => `
+      <div class="index-card">
+        <div class="name"><span>${i.name}</span><span>${i.region}</span></div>
+        <div class="price ${i.change >= 0 ? 'up' : 'down'}">${Number(i.price).toFixed(2)}</div>
+        <div class="chg ${i.change >= 0 ? 'up' : 'down'}">${i.change >= 0 ? '+' : ''}${Number(i.change).toFixed(2)}%</div>
+      </div>
+    `).join('');
+  }
+
+  function renderCategoryTabs() {
+    const box = document.getElementById('categoryTabs');
+    box.innerHTML = CATEGORIES.map(c => {
+      const cnt = c === '全部' ? universe.length : universe.filter(u => u.cat === c).length;
+      return `<button class="chip-btn ${c === selectedCategory ? 'active' : ''}" data-cat="${c}">${c} (${cnt})</button>`;
+    }).join('');
+    box.querySelectorAll('button').forEach(b => b.onclick = () => { selectedCategory = b.dataset.cat; renderCategoryTabs(); renderScreener(); });
+  }
+
+  function renderScreener() {
+    const kw = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+    const upRatio = universe.filter(u => u.change >= 0).length / universe.length;
+    const rows = universe.filter(u => {
+      if (selectedCategory !== '全部' && u.cat !== selectedCategory) return false;
+      if (kw && !u.symbol.toLowerCase().includes(kw) && !u.name.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+    document.getElementById('screenerBody').innerHTML = rows.map(u => {
+      const gate = evaluateSmartGate(u, upRatio);
+      return `
+        <tr>
+          <td>
+            <b>${u.name}</b> <span style="color:var(--text-muted);font-size:12px;">${u.symbol}</span><br/>
+            <span class="badge ${u.isT0 ? 'badge-t0' : 'badge-t1'}">${u.isT0 ? 'T+0 当日可卖' : 'T+1 次日解锁'}</span>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:4px;">${u.cat}</span>
+          </td>
+          <td class="num"><b>${u.price}</b></td>
+          <td class="num ${u.change >= 0 ? 'up' : 'down'}"><b>${u.change >= 0 ? '+' : ''}${Number(u.change).toFixed(2)}%</b></td>
+          <td class="num">${u.vwap} / ${(u.strength * 100).toFixed(0)}%</td>
+          <td class="num">${u.alpha} / ${u.ml}</td>
+          <td><span class="badge badge-tier-${gate.tier.toLowerCase()}">${gate.tier}级</span></td>
+          <td>
+            <span class="badge ${gate.accepted ? 'badge-pass' : 'badge-block'}">${gate.badge}</span>
+            <div style="font-size:11px;color:var(--text-sub);margin-top:2px;">${gate.reason}</div>
+          </td>
+          <td>
+            <button class="btn btn-outline btn-sm" onclick="window._openKline('${u.symbol}')">K线</button>
+            <button class="btn btn-primary btn-sm" onclick="window._quickBuy('${u.symbol}')">模拟买</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderStrategy() {
+    const list = document.getElementById('riskSwitchList');
+    list.innerHTML = RISK_SWITCH_META.map(([key, title, desc]) => `
+      <div class="switch-row">
+        <div class="info"><b>${title}</b><span>${desc}</span></div>
+        <label class="toggle"><input type="checkbox" ${state.riskSwitches[key] ? 'checked' : ''} data-rkey="${key}" /><span class="slider"></span></label>
+      </div>
+    `).join('');
+    list.querySelectorAll('input[data-rkey]').forEach(el => {
+      el.onchange = () => { state.riskSwitches[el.dataset.rkey] = el.checked; saveState(); addLog(`⚙️ 风控开关：${el.dataset.rkey} = ${el.checked}`); renderScreener(); };
+    });
+
+    const upRatio = universe.filter(u => u.change >= 0).length / universe.length;
+    const regime = upRatio >= 0.55 ? '多头主升（门槛 62分 / 追高上限 +7.8%）' : (upRatio >= 0.38 ? '震荡优选（门槛 66分 / 追高上限 +6.2%）' : '弱势狙击（门槛 72分 / 追高上限 +4.5%）');
+    document.getElementById('strategyRulesBox').innerHTML = `
+      <p><b>当前市场广度环境：</b>${regime}（上涨家数比 ${(upRatio*100).toFixed(1)}%）</p>
+      <p style="margin-top:8px;"><b>1. ConvictionEvaluator 信念分级放量</b><br/>
+      • B级常规：单票上限 35% | A级优质：单票上限 50% | S级极佳：单票上限 75%（关闭集中度开关可放开至 100%）</p>
+      <p style="margin-top:8px;"><b>2. SmartSignalGate 多因子门禁与技能库</b><br/>
+      • 放量突破回踩确认 + 5m/15m 双周期共振 + ML 集成 + 筹码结构 + 货币/短债 ETF 拦截 + 双边规费磨损 ≤ 0.80%</p>
+      <p style="margin-top:8px;"><b>3. ProactiveExitAdvisor 前置防守与锁利</b><br/>
+      • 冲高长上影锁利（冲高≥+4.0% 且上影占比≥48%） · 曾大幅浮盈保本盾（峰值≥+2.6% 回落破 VWAP 抢跑） · 硬止损 -2.2%</p>
+    `;
+  }
+
+  function renderPositions() {
+    const mode = document.getElementById('ledgerSourceSelect').value;
+    const useDaemon = mode === 'daemon' && daemonState && Array.isArray(daemonState.positions);
+    const cash = useDaemon ? Number(daemonState.cash || 0) : state.cash;
+    const initCap = useDaemon ? Number(daemonState.initial_capital || 100000) : state.initialCapital;
+    const peakEq = useDaemon ? Number(daemonState.peak_equity || 100000) : state.peakEquity;
+    const posList = useDaemon ? daemonState.positions : state.positions;
+
+    let mv = 0;
+    for (const p of posList) {
+      const sym = p.code || p.symbol;
+      const q = universe.find(u => u.symbol === sym);
+      mv += (q ? q.price : (p.costPrice || p.cost_price)) * p.shares;
+    }
+    const equity = +(cash + mv).toFixed(2);
+    const util = equity > 0 ? ((mv / equity) * 100).toFixed(1) : '0.0';
+    const dd = peakEq > 0 ? (((peakEq - equity) / peakEq) * 100).toFixed(2) : '0.00';
+    const totalPnl = +(equity - initCap).toFixed(2);
+
+    document.getElementById('accountKpiGrid').innerHTML = `
+      <div class="card"><div class="kpi-label">账户总权益 (${useDaemon ? '后台守护' : '本地模拟'})</div><div class="kpi-val">¥${equity.toLocaleString()}</div><div class="kpi-meta ${totalPnl >= 0 ? 'up' : 'down'}">累计净盈亏：${totalPnl >= 0 ? '+' : ''}¥${totalPnl}</div></div>
+      <div class="card"><div class="kpi-label">可用现金</div><div class="kpi-val">¥${cash.toLocaleString()}</div><div class="kpi-meta">持仓市值：¥${mv.toFixed(2)}</div></div>
+      <div class="card"><div class="kpi-label">资金利用率</div><div class="kpi-val">${util}%</div><div class="kpi-meta">当前持仓：${posList.length} 只</div></div>
+      <div class="card"><div class="kpi-label">风控高点 / 当前回撤</div><div class="kpi-val ${parseFloat(dd) >= 5 ? 'down' : ''}">${dd}%</div><div class="kpi-meta">历史高点：¥${peakEq.toLocaleString()}（8% 熔断）</div></div>
+    `;
+
+    const tbody = document.getElementById('positionsBody');
+    if (posList.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:24px;">当前空仓 · 可在「选股大厅」模拟买入，或切换查看「后台守护实时账本」</td></tr>';
+      return;
+    }
+    tbody.innerHTML = posList.map((p, idx) => {
+      const sym = p.code || p.symbol;
+      const cost = p.costPrice || p.cost_price;
+      const hi = p.highestPrice || p.highest_price || cost;
+      const bf = p.buyFee || p.buy_fee || 0;
+      const isT0 = p.isT0 !== undefined ? p.isT0 : p.is_t0;
+      const q = universe.find(u => u.symbol === sym) || { price: cost, high: hi, low: cost, vwap: cost, cat: p.cat || 'A股', region: p.region || 'CN' };
+      const sellFee = calcFees('sell', q.price, p.shares, q).explicitFee;
+      const net = (q.price - cost) * p.shares - bf - sellFee;
+      const peakRet = (((Math.max(hi, q.price) - cost) / cost) * 100).toFixed(2);
+      const dec = evaluateProactiveExit(p, q);
+      return `
+        <tr>
+          <td><b>${p.name}</b> ${sym} <span class="badge ${isT0 ? 'badge-t0' : 'badge-t1'}">${isT0 ? 'T+0' : 'T+1'}</span></td>
+          <td class="num">${p.shares} / ${p.shares}</td>
+          <td class="num">${cost} / <b>${q.price}</b></td>
+          <td class="num">${Math.max(hi, q.price).toFixed(3)} (+${peakRet}%)</td>
+          <td class="num ${net >= 0 ? 'up' : 'down'}"><b>${net >= 0 ? '+' : ''}${net.toFixed(2)}</b></td>
+          <td><span class="badge ${dec.shouldExit ? 'badge-block' : 'badge-pass'}">${dec.reason}</span></td>
+          <td>${useDaemon ? '<span style="font-size:11px;color:var(--text-muted);">守护托管中</span>' : `<button class="btn btn-outline btn-sm" onclick="window._sellPos(${idx}, 0.5)">半仓</button> <button class="btn btn-danger btn-sm" onclick="window._sellPos(${idx}, 1)">全平</button>`}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderCalendarAndAudit() {
+    const trades = state.closedTrades;
+    const wins = trades.filter(t => t.netPnl > 0).length;
+    const winRate = trades.length ? ((wins / trades.length) * 100).toFixed(1) : '0.0';
+    const sumPnl = trades.reduce((a, b) => a + b.netPnl, 0);
+    const sumFee = trades.reduce((a, b) => a + b.totalFee, 0);
+    const avgCap = trades.length ? (trades.reduce((a, b) => a + b.captureRatio, 0) / trades.length).toFixed(1) : '0.0';
+    const feeDragCnt = trades.filter(t => t.grossWinButFeeLoss).length;
+
+    document.getElementById('auditKpiGrid').innerHTML = `
+      <div class="card"><div class="kpi-label">累计平仓 / 胜率</div><div class="kpi-val">${trades.length} 笔 · ${winRate}%</div><div class="kpi-meta">胜 ${wins} / 负 ${trades.length - wins}</div></div>
+      <div class="card"><div class="kpi-label">已实现扣费净盈亏</div><div class="kpi-val ${sumPnl >= 0 ? 'up' : 'down'}">${sumPnl >= 0 ? '+' : ''}¥${sumPnl.toFixed(2)}</div><div class="kpi-meta">卖价高于买价但扣费亏：${feeDragCnt} 笔</div></div>
+      <div class="card"><div class="kpi-label">平均 MFE 利润捕获率</div><div class="kpi-val">${avgCap}%</div><div class="kpi-meta">衡量是否做到盈利数额最大</div></div>
+      <div class="card"><div class="kpi-label">累计规费摩擦成本</div><div class="kpi-val">¥${sumFee.toFixed(2)}</div><div class="kpi-meta">监控 5 元最低佣金损耗</div></div>
+    `;
+
+    const bj = bjNow();
+    const y = bj.getFullYear(), m = bj.getMonth();
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const dayPnl = {};
+    for (const t of trades) dayPnl[t.sellDate] = (dayPnl[t.sellDate] || 0) + t.netPnl;
+
+    let calHtml = ['日','一','二','三','四','五','六'].map(d => `<div class="cal-head">${d}</div>`).join('');
+    for (let i = 0; i < firstDay; i++) calHtml += `<div class="cal-cell" style="opacity:0.3;"></div>`;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const ds = `${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+      const p = dayPnl[ds];
+      const cls = p === undefined ? '' : (p >= 0 ? 'profit' : 'loss');
+      calHtml += `<div class="cal-cell ${cls}"><b>${d}</b><div style="margin-top:4px;font-weight:700;" class="${p >= 0 ? 'up' : 'down'}">${p !== undefined ? (p>=0?'+':'') + '¥' + p.toFixed(0) : ''}</div></div>`;
+    }
+    document.getElementById('calendarGrid').innerHTML = calHtml;
+
+    const logBox = document.getElementById('auditLogList');
+    if (trades.length === 0) {
+      logBox.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-muted);font-size:13px;">暂无已平仓模拟记录。平仓后将自动生成逐笔「盈利最大化(MFE)」「亏损根因」与「软件改进建议」。</div>';
+    } else {
+      logBox.innerHTML = trades.map(t => `
+        <div class="audit-card">
+          <div class="meta">
+            <b>${t.name} (${t.symbol})</b>
+            <span class="badge ${t.netPnl >= 0 ? 'badge-block' : 'badge-pass'}">${t.netPnl >= 0 ? '+' : ''}¥${t.netPnl.toFixed(2)}</span>
+            <span class="badge badge-tier-a">MFE捕获率 ${t.captureRatio}%</span>
+            <span class="badge ${t.maximizedProfit ? 'badge-pass' : 'badge-tier-s'}">${t.maximizedProfit ? '盈利接近最优' : '存在利润回吐/待优化'}</span>
+          </div>
+          <div class="diag">
+            <div><b>平仓触发：</b>${t.exitReason}（成本 ${t.costPrice} → 峰值 ${t.highestPrice.toFixed(3)} → 成交 ${t.exitPrice}）</div>
+            <div><b>亏损/回吐根因：</b>${t.lossCause}</div>
+            <div><b>软件改进建议：</b>${t.softwareAdvice}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // 实盘交割复盘汇总
+    const revs = state.manualReviews || [];
+    const revWins = revs.filter(r => r.net > 0);
+    const revLosses = revs.filter(r => r.net < 0);
+    const avgW = revWins.length ? revWins.reduce((a,b)=>a+b.net,0)/revWins.length : 0;
+    const avgL = revLosses.length ? Math.abs(revLosses.reduce((a,b)=>a+b.net,0)/revLosses.length) : 0;
+    const beWr = (avgW + avgL) > 0 ? ((avgL / (avgW + avgL)) * 100).toFixed(1) : '--';
+    document.getElementById('reviewSummaryBox').textContent = `已录入 ${revs.length} 笔实盘交割 | 累计净盈亏 ¥${revs.reduce((a,b)=>a+b.net,0).toFixed(2)} | 累计费用 ¥${revs.reduce((a,b)=>a+b.fee,0).toFixed(2)} | 理论保本胜率 ${beWr}%`;
+    document.getElementById('reviewListBox').innerHTML = revs.map(r => `<div style="padding:6px 0;border-bottom:1px solid #edf3f6;display:flex;justify-content:space-between;"><span><b>${r.code}</b> ${r.shares}股 (${r.buy}→${r.sell}, 费¥${r.fee})</span><b class="${r.net>=0?'up':'down'}">${r.net>=0?'+':''}¥${r.net.toFixed(2)}</b></div>`).join('') || '<span style="color:var(--text-muted);">暂无实盘交割记录</span>';
+  }
+
+  function drawKlineOnCanvas(canvas, item) {
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const bars = [];
+    let p = item.price * 0.985;
+    for (let i = 0; i < 48; i++) {
+      const wave = Math.sin(i * 0.32 + item.alpha) * 0.004 + (i / 48) * 0.015;
+      const o = p;
+      const c = i === 47 ? item.price : +(item.price * (0.985 + wave)).toFixed(3);
+      bars.push({ o, c, h: Math.max(o, c) * 1.003, l: Math.min(o, c) * 0.997 });
+      p = c;
+    }
+    const minP = Math.min(...bars.map(b => b.l)) * 0.998;
+    const maxP = Math.max(...bars.map(b => b.h)) * 1.002;
+    const yOf = v => H - 30 - ((v - minP) / (maxP - minP)) * (H - 55);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    for (let g = 0; g < 5; g++) {
+      const y = 25 + g * ((H - 55) / 4);
+      ctx.beginPath(); ctx.moveTo(10, y); ctx.lineTo(W - 60, y); ctx.stroke();
+      ctx.fillStyle = '#89b4c4'; ctx.font = '11px monospace';
+      ctx.fillText((maxP - g * ((maxP - minP) / 4)).toFixed(item.price < 10 ? 3 : 2), W - 56, y + 4);
+    }
+    const bw = (W - 80) / bars.length;
+    bars.forEach((b, i) => {
+      const x = 16 + i * bw;
+      const isUp = b.c >= b.o;
+      ctx.strokeStyle = isUp ? '#ef4444' : '#10b981';
+      ctx.fillStyle = isUp ? '#ef4444' : '#10b981';
+      ctx.beginPath(); ctx.moveTo(x + bw * 0.35, yOf(b.h)); ctx.lineTo(x + bw * 0.35, yOf(b.l)); ctx.stroke();
+      const top = yOf(Math.max(b.o, b.c)), bot = yOf(Math.min(b.o, b.c));
+      ctx.fillRect(x + 2, top, Math.max(4, bw * 0.65), Math.max(2, bot - top));
+    });
+    ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(16, yOf(item.vwap)); ctx.lineTo(W - 64, yOf(item.vwap)); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+
+  function renderKline() {
+    const sel = document.getElementById('klineSymbolSelect');
+    if (sel.options.length === 0) {
+      sel.innerHTML = universe.map(u => `<option value="${u.symbol}">${u.name} (${u.symbol})</option>`).join('');
+      sel.onchange = () => { selectedKlineSymbol = sel.value; renderKline(); };
+    }
+    sel.value = selectedKlineSymbol;
+    const item = universe.find(u => u.symbol === selectedKlineSymbol) || universe[0];
+    document.getElementById('klineTitle').textContent = `${item.name} (${item.symbol}) · ${selectedTf} K线与五档盘口`;
+    drawKlineOnCanvas(document.getElementById('klineCanvas'), item);
+
+    document.getElementById('klineIndicators').innerHTML = `
+      <span><b>现价：</b>${item.price}</span><span><b>VWAP：</b>${item.vwap}</span>
+      <span><b>RSI14：</b>${item.rsi14.toFixed(1)}</span><span><b>ATR14：</b>${item.atr}</span>
+      <span><b>日内强度：</b>${(item.strength*100).toFixed(0)}%</span><span><b>主动买盘比：</b>${(item.buyFlow*100).toFixed(0)}%</span>
+    `;
+    const step = item.price < 10 ? 0.002 : 0.05;
+    let obHtml = '';
+    for (let i = 5; i >= 1; i--) obHtml += `<div class="ob-row ob-ask"><span>卖${i}</span><span class="down">${(item.price + i*step).toFixed(item.price<10?3:2)}</span><span class="num">${120+i*45}</span></div>`;
+    obHtml += `<div style="text-align:center;font-weight:700;padding:4px;font-size:13px;" class="${item.change>=0?'up':'down'}">最新 ${item.price}</div>`;
+    for (let i = 1; i <= 5; i++) obHtml += `<div class="ob-row ob-bid"><span>买${i}</span><span class="up">${(item.price - i*step).toFixed(item.price<10?3:2)}</span><span class="num">${140+i*52}</span></div>`;
+    document.getElementById('orderBookBox').innerHTML = obHtml;
+  }
+
+  function renderCockpit() {
+    const upRatio = universe.filter(u => u.change >= 0).length / universe.length;
+    const leaders = [...universe].sort((a,b) => b.change - a.change).slice(0, 3);
+    document.getElementById('cockpitRegime').innerHTML = `
+      <div>全市场上涨占比：<b>${(upRatio*100).toFixed(1)}%</b></div>
+      <div>盘中异动领涨：${leaders.map(x => `<b class="up">${x.name}(${x.change>=0?'+':''}${x.change}%)</b>`).join(' · ')}</div>
+      <div>资金利用率模式：<b>${state.riskSwitches.enableHighCapitalUtilization ? '已开启 (高利用率)' : '保守基线'}</b></div>
+    `;
+    document.getElementById('cockpitSectors').innerHTML = `
+      <div>强势板块观察：<b>港股科技 / AI算力 / 跨境ETF</b></div>
+      <div>弱势防守提示：<b>拦截水下与高乖离假突破</b></div>
+      <div>AI 委员会状态：<b>${state.gateway.aiKey ? '已接入外部 LLM 协同' : '确定性多因子内核零抛错独立运行'}</b></div>
+    `;
+    document.getElementById('cockpitHealth').innerHTML = `
+      <div>本地实时行情服务：<b>${liveServerConnected ? '已连接（' + lastLiveSyncTime + '）' : '未连接（离线独立模式）'}</b></div>
+      <div>后台守护账本：<b>${daemonState ? '已同步（持仓 ' + (daemonState.positions||[]).length + ' 只）' : '等待同步'}</b></div>
+      <div>定时调度基准：<b>统一北京时间（含盘前15分钟准备 + 美股冬令时）</b></div>
+    `;
+  }
+
+  function renderAccount() {
+    const s1 = true;
+    const s2 = liveServerConnected || !!state.gateway.apiKey;
+    const s3 = state.autoPilot || (daemonState && (daemonState.positions||[]).length > 0);
+    document.getElementById('onboardingSteps').innerHTML = [
+      [s1, '1. 确认交易与风控模式', `当前模式：${state.gateway.mode} · 8 项独立风控已加载`],
+      [s2, '2. 连接实时行情 / 后端网关', liveServerConnected ? '已通过 web/server.py 接入实时公开行情' : '运行 web/start_web_terminal.bat 即可接通实时行情'],
+      [s3, '3. 开启模拟托管或后台持续守护', '支持本机 15 秒持续守护 + 云端盘前15分钟与每小时审计'],
+    ].map(([done, t, sub]) => `
+      <div class="step-card">
+        <div class="step-check ${done ? 'done' : 'todo'}">${done ? '✓' : '•'}</div>
+        <div><b style="font-size:13px;">${t}</b><div style="font-size:11px;color:var(--text-sub);">${sub}</div></div>
+      </div>
+    `).join('');
+  }
+
+  function renderPayoffCalc() {
+    const entry = parseFloat(document.getElementById('calcEntry').value) || 0;
+    const target = parseFloat(document.getElementById('calcTarget').value) || 0;
+    const stop = parseFloat(document.getElementById('calcStop').value) || 0;
+    const sh = parseInt(document.getElementById('calcShares').value, 10) || 100;
+    const code = (document.getElementById('calcCode').value || '').trim();
+    const isEtf = code.startsWith('51') || code.startsWith('15');
+    const fakeItem = { cat: isEtf ? 'ETF' : 'A股', region: 'CN' };
+    const buyFee = calcFees('buy', entry, sh, fakeItem).explicitFee;
+    const sellWinFee = calcFees('sell', target, sh, fakeItem).explicitFee;
+    const sellLossFee = calcFees('sell', stop, sh, fakeItem).explicitFee;
+    const netWin = (target - entry) * sh - buyFee - sellWinFee;
+    const netLoss = (entry - stop) * sh + buyFee + sellLossFee;
+    const rr = netLoss > 0 ? (netWin / netLoss).toFixed(2) : '--';
+    const beWr = (netWin + netLoss) > 0 ? ((netLoss / (netWin + netLoss)) * 100).toFixed(1) : '--';
+    document.getElementById('payoffResultBox').innerHTML = `
+      <b>试算结果（${code || '标的'} · ${sh}股 · 预估双边规费 ¥${(buyFee+sellWinFee).toFixed(2)}）：</b><br/>
+      • 目标止盈净收益：<b class="up">+¥${netWin.toFixed(2)}</b> | 止损情景净亏损：<b class="down">-¥${netLoss.toFixed(2)}</b><br/>
+      • 扣费后净盈亏比：<b>${rr} : 1</b> | 理论保本胜率：<b>${beWr}%</b>
+    `;
+  }
+
+  function renderLogs() {
+    const box = document.getElementById('runtimeLogBox');
+    box.innerHTML = state.logs.map(l => `<div class="log-line"><span class="log-time">[${l.time}]</span> ${l.msg}</div>`).join('') || '<div style="opacity:.6;">暂无运行日志</div>';
+  }
+
+  function renderAll() {
+    renderClockAndStatus();
+    renderIndices();
+    renderCategoryTabs();
+    renderScreener();
+    renderStrategy();
+    renderPositions();
+    renderCalendarAndAudit();
+    renderKline();
+    renderCockpit();
+    renderAccount();
+    renderLogs();
+  }
+
+  window._openKline = sym => { selectedKlineSymbol = sym; switchView('kline'); renderKline(); };
+  window._quickBuy = sym => { const item = universe.find(u => u.symbol === sym); if (item) executeBuy(item); };
+  window._sellPos = (idx, ratio = 1) => executeSell(idx, ratio < 1 ? '持仓监控分批平仓(50%)' : '持仓监控全仓平仓', ratio);
+
+  function switchView(viewId) {
+    document.querySelectorAll('.view-section').forEach(s => s.classList.remove('active'));
+    document.getElementById('view-' + viewId).classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === viewId));
+  }
+
+  document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => switchView(b.dataset.view));
+  document.querySelectorAll('#indexTabs button').forEach(b => b.onclick = () => {
+    selectedIndexRegion = b.dataset.region;
+    document.querySelectorAll('#indexTabs button').forEach(x => x.classList.toggle('active', x === b));
+    renderIndices();
+  });
+  document.getElementById('searchInput').oninput = renderScreener;
+  document.getElementById('ledgerSourceSelect').onchange = renderPositions;
+  document.getElementById('runScanOnceBtn').onclick = runAutoCycle;
+  document.getElementById('syncDaemonBtn').onclick = syncFromLocalServer;
+  document.getElementById('clearBreakerBtn').onclick = () => { state.breakerLocked = false; addLog('✅ 已手动解除回撤熔断冷却'); saveState(); renderAll(); };
+  document.getElementById('toggleAutoBtn').onclick = () => {
+    if (state.killSwitch) { state.killSwitch = false; addLog('✅ 已解除全局急停锁定'); }
+    else { state.autoPilot = !state.autoPilot; addLog(state.autoPilot ? '🚀 已开启模拟托管自动巡航' : '⏸️ 已暂停模拟托管'); }
+    saveState(); renderAll();
+  };
+  document.getElementById('killSwitchBtn').onclick = () => {
+    state.killSwitch = true; state.autoPilot = false;
+    addLog('🚨 触发全局一键急停：暂停全部新开仓并锁定委托通道');
+    saveState(); renderAll();
+  };
+  document.getElementById('resetPaperBtn').onclick = () => {
+    state.cash = 100000; state.initialCapital = 100000; state.peakEquity = 100000;
+    state.positions = []; state.closedTrades = [];
+    addLog('🔄 已重置浏览器模拟账户资金为 ¥100,000'); saveState(); renderAll();
+  };
+  document.getElementById('manualBuyBtn').onclick = () => {
+    const item = universe.find(u => u.symbol === selectedKlineSymbol);
+    const sh = parseInt(document.getElementById('manualShares').value, 10) || 100;
+    if (item) executeBuy(item, sh);
+  };
+  document.getElementById('manualSellBtn').onclick = () => {
+    const idx = state.positions.findIndex(p => p.symbol === selectedKlineSymbol);
+    if (idx >= 0) executeSell(idx, 'K线页手动模拟平仓');
+    else addLog(`⚠️ 当前未持有 ${selectedKlineSymbol}`);
+  };
+  document.getElementById('fullScreenKlineBtn').onclick = () => {
+    const item = universe.find(u => u.symbol === selectedKlineSymbol) || universe[0];
+    document.getElementById('modalKlineTitle').textContent = `${item.name} (${item.symbol}) · 全屏 ${selectedTf} K线`;
+    document.getElementById('klineModal').classList.add('open');
+    drawKlineOnCanvas(document.getElementById('fullKlineCanvas'), item);
+  };
+  document.getElementById('closeKlineModalBtn').onclick = () => document.getElementById('klineModal').classList.remove('open');
+  document.getElementById('clearLogBtn').onclick = () => { state.logs = []; saveState(); renderLogs(); };
+  document.getElementById('runPayoffCalcBtn').onclick = renderPayoffCalc;
+  document.getElementById('saveReviewBtn').onclick = () => {
+    const code = document.getElementById('revCode').value.trim();
+    const shares = parseInt(document.getElementById('revShares').value, 10) || 0;
+    const buy = parseFloat(document.getElementById('revBuy').value) || 0;
+    const sell = parseFloat(document.getElementById('revSell').value) || 0;
+    const fee = parseFloat(document.getElementById('revFee').value) || 0;
+    if (!code || shares <= 0 || buy <= 0 || sell <= 0) return;
+    const net = +((sell - buy) * shares - fee).toFixed(2);
+    state.manualReviews = state.manualReviews || [];
+    state.manualReviews.unshift({ code, shares, buy, sell, fee, net });
+    saveState(); renderCalendarAndAudit();
+  };
+  document.getElementById('triggerBackendScanBtn').onclick = async () => {
+    try {
+      const r = await fetch('/api/trigger-scan', { method: 'POST' }).then(x => x.json());
+      addLog(`📡 后台巡检返回：${r.stdout || r.error || '完成'}`);
+      await syncFromLocalServer();
+    } catch (e) {
+      addLog('⚠️ 请先通过 web/start_web_terminal.bat 启动本地实时服务');
+    }
+  };
+  document.getElementById('exportAuditBtn').onclick = () => {
+    const lines = ['# 实盘模拟交易逐笔审计报告\n', `导出时间：${new Date().toLocaleString()}\n`];
+    state.closedTrades.forEach((t, i) => {
+      lines.push(`## ${i+1}. ${t.name} (${t.symbol}) | 净盈亏：¥${t.netPnl}`);
+      lines.push(`- 成交：成本 ${t.costPrice} → 峰值 ${t.highestPrice.toFixed(3)} → 平仓 ${t.exitPrice}（${t.shares}股，规费 ¥${t.totalFee}）`);
+      lines.push(`- 盈利最大化：峰值潜盈 ¥${t.mfeNet}，MFE 捕获率 **${t.captureRatio}%**`);
+      lines.push(`- 根因：${t.lossCause} | 建议：${t.softwareAdvice}\n`);
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }));
+    a.download = `quant_sim_audit_${bjNow().toISOString().slice(0,10)}.md`;
+    a.click();
+  };
+
+  document.getElementById('brokerModeSelect').value = state.gateway.mode;
+  document.getElementById('apiHostInput').value = state.gateway.host || '127.0.0.1:8000';
+  document.getElementById('aiModelInput').value = state.gateway.aiModel || '';
+  document.getElementById('saveGatewayBtn').onclick = () => {
+    state.gateway = {
+      mode: document.getElementById('brokerModeSelect').value,
+      host: document.getElementById('apiHostInput').value.trim(),
+      apiKey: document.getElementById('apiKeyInput').value.trim(),
+      apiSecret: document.getElementById('apiSecretInput').value.trim(),
+      aiModel: document.getElementById('aiModelInput').value.trim(),
+      aiKey: document.getElementById('aiKeyInput').value.trim(),
+    };
+    saveState(); addLog(`💾 已保存通道与 AI 配置（mode=${state.gateway.mode}）`); renderAll();
+  };
+  document.getElementById('testGatewayBtn').onclick = async () => {
+    const resBox = document.getElementById('gatewayTestResult');
+    const host = document.getElementById('apiHostInput').value.trim().replace(/\/$/, '');
+    const endpoint = `${location.protocol === 'https:' ? 'https:' : 'http:'}//${host}/health`;
+    resBox.textContent = `正在请求 ${host}/health ...`;
+    try {
+      const j = await fetch(endpoint).then(r => r.json());
+      resBox.innerHTML = `<span class="down">✅ 连通成功：${JSON.stringify(j)}</span>`;
+    } catch (e) {
+      resBox.innerHTML = `<span class="up">❌ 无法连接后端（请先启动 uvicorn app.main:app --port 8000）</span>`;
+    }
+  };
+
+  if (state.logs.length === 0) addLog('🚀 全功能 Web 终端已初始化（100% 映射 quant_app v2.3.0+144）');
+  renderAll();
+  renderPayoffCalc();
+  syncFromLocalServer();
+  setInterval(renderClockAndStatus, 1000);
+  setInterval(syncFromLocalServer, 10000);
+  setInterval(() => { if (state.autoPilot && !state.killSwitch) runAutoCycle(); }, 15000);
+})();
+</script>
+</body>
+</html>

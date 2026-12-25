@@ -1,0 +1,55 @@
+workflows:
+  android-validation:
+    name: Quant Terminal debug APK
+    max_build_duration: 35
+    instance_type: mac_mini_m1
+    environment: &android_tools
+      flutter: 3.47.9
+      java: 17
+    scripts:
+      - &validate
+        name: Validate
+        script: |
+          python3 scripts/build_apk.py --check-source
+          python3 -B -m unittest discover -s scripts -p 'test_build_apk.py'
+          flutter pub get --enforce-lockfile
+          dart analyze --fatal-infos lib test
+          flutter test
+          mkdir -p /tmp/quant-native-check
+          javac -encoding UTF-8 -d /tmp/quant-native-check android/app/src/main/java/com/quant/terminal/quant_mobile_app/LocalOrderSafety.java android/app/src/test/java/com/quant/terminal/quant_mobile_app/LocalOrderSafetyTest.java
+          java -ea -cp /tmp/quant-native-check com.quant.terminal.quant_mobile_app.LocalOrderSafetyTest
+          javac -encoding UTF-8 -d /tmp/quant-native-check android/app/src/main/java/com/quant/terminal/quant_mobile_app/HeartbeatWatchdog.java android/app/src/test/java/com/quant/terminal/quant_mobile_app/HeartbeatWatchdogTest.java
+          java -ea -cp /tmp/quant-native-check com.quant.terminal.quant_mobile_app.HeartbeatWatchdogTest
+      - name: Build debug package
+        script: python3 scripts/build_apk.py --mode debug
+    artifacts: &apk_artifacts
+      - build/verified-apk/*.apk
+      - build/verified-apk/*.txt
+
+  android-release:
+    name: Quant Terminal release APK
+    max_build_duration: 35
+    instance_type: mac_mini_m1
+    environment:
+      <<: *android_tools
+      groups:
+        - android_signing
+    scripts:
+      - *validate
+      - name: Build and verify release package
+        script: python3 scripts/build_apk.py --mode release
+    artifacts: *apk_artifacts
+
+  android-update:
+    name: Quant Terminal verified update APK
+    max_build_duration: 35
+    instance_type: mac_mini_m1
+    environment:
+      <<: *android_tools
+      groups:
+        - android_signing
+    scripts:
+      - *validate
+      - name: Build and verify update package
+        script: python3 scripts/build_apk.py --mode update
+    artifacts: *apk_artifacts

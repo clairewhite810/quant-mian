@@ -1,0 +1,127 @@
+name: Build Quant Terminal APK
+on:
+  push:
+    branches: [main]
+    paths: [pubspec.yaml]
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'unsigned 云端编译交本机签名，update 使用已配置的云端签名'
+        type: choice
+        options: [unsigned, auto, update, debug, release]
+        required: true
+        default: unsigned
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check source files and version
+        id: source
+        env:
+          PREVIOUS_CODE: ${{ vars.ANDROID_PREVIOUS_VERSION_CODE }}
+          BUILD_MODE: ${{ inputs.build_mode || 'unsigned' }}
+        run: |
+          source_version=$(python3 scripts/build_apk.py --check-source)
+          version=${source_version#Source version: }
+          echo "$source_version"
+          if [[ "$BUILD_MODE" == unsigned && -n "$PREVIOUS_CODE" ]]; then
+            [[ "$PREVIOUS_CODE" =~ ^[1-9][0-9]*$ ]]
+            if (( ${version##*+} <= PREVIOUS_CODE )); then
+              echo "::error file=pubspec.yaml::构建号必须高于已发布版本 $PREVIOUS_CODE"
+              exit 1
+            fi
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          python3 -B -m unittest discover -s scripts -p 'test_build_apk.py'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Validate local draft boundaries
+        run: |
+          mkdir -p /tmp/quant-native-check
+          javac -encoding UTF-8 -d /tmp/quant-native-check android/app/src/main/java/com/quant/terminal/quant_mobile_app/LocalOrderSafety.java android/app/src/test/java/com/quant/terminal/quant_mobile_app/LocalOrderSafetyTest.java
+          java -ea -cp /tmp/quant-native-check com.quant.terminal.quant_mobile_app.LocalOrderSafetyTest
+          javac -encoding UTF-8 -d /tmp/quant-native-check android/app/src/main/java/com/quant/terminal/quant_mobile_app/HeartbeatWatchdog.java android/app/src/test/java/com/quant/terminal/quant_mobile_app/HeartbeatWatchdogTest.java
+          java -ea -cp /tmp/quant-native-check com.quant.terminal.quant_mobile_app.HeartbeatWatchdogTest
+      - run: dart analyze --fatal-infos lib test
+      - run: flutter test --no-pub --reporter expanded
+      - name: Compile APK for local signing
+        if: github.event_name == 'push' || inputs.build_mode == 'unsigned'
+        env:
+          QUANT_UNSIGNED_RELEASE: '1'
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          flutter build apk --release --no-pub --build-name="${VERSION%+*}" --build-number="${VERSION##*+}"
+          mkdir -p build/apk-for-signing
+          apk="quant-terminal-$VERSION-unsigned.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/apk-for-signing/$apk"
+          cd build/apk-for-signing
+          sha256sum "$apk" > "$apk.sha256"
+      - name: Upload APK for local signing
+        if: github.event_name == 'push' || inputs.build_mode == 'unsigned'
+        uses: actions/upload-artifact@v7
+        with:
+          name: quant-apk-for-signing
+          path: build/apk-for-signing/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build and verify APK
+        if: github.event_name == 'workflow_dispatch' && inputs.build_mode != 'unsigned'
+        id: apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_UPDATE_APPLICATION_ID: ${{ vars.ANDROID_UPDATE_APPLICATION_ID }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          ANDROID_PREVIOUS_VERSION_CODE: ${{ vars.ANDROID_PREVIOUS_VERSION_CODE }}
+          BUILD_MODE: ${{ inputs.build_mode }}
+        run: python3 scripts/build_apk.py --mode "$BUILD_MODE"
+      - name: Upload APK for direct download
+        if: steps.apk.conclusion == 'success'
+        id: installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.apk.outputs.apk }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Show installation download
+        if: steps.installer.conclusion == 'success'
+        env:
+          APK_URL: ${{ steps.installer.outputs.artifact-url }}
+          APK_REPORT: ${{ steps.apk.outputs.metadata }}
+          APK_UPGRADE_VERIFIED: ${{ steps.apk.outputs.upgrade_verified }}
+          APK_MODE: ${{ steps.apk.outputs.apk_mode }}
+        run: |
+          {
+            printf '### Android 安装包\n\n'
+            if [ "$APK_UPGRADE_VERIFIED" = true ]; then
+              printf '[下载已核验的覆盖更新 APK](%s)\n\n' "$APK_URL"
+            elif [ "$APK_MODE" = release ]; then
+              printf '[下载正式版 APK（首次安装）](%s)\n\n' "$APK_URL"
+            else
+              printf '[下载试装 APK（覆盖签名未核验）](%s)\n\n' "$APK_URL"
+              printf '如果手机已有旧版，请保留旧应用，并使用已核验的覆盖更新包。\n\n'
+            fi
+            printf '下载完成后，在手机「文件管理 → 下载」点击 APK，进入系统安装界面。\n\n'
+            sed 's/^/    /' "$APK_REPORT"
+          } >> "$GITHUB_STEP_SUMMARY"
