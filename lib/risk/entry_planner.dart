@@ -234,9 +234,10 @@ class EntryPlanner {
         return const EntryPlan(rejection: '涨幅或均线乖离超过入场上限');
       final last = bars.last;
       final span = last.high - last.low;
+      final maxUpperWickRatio = allowPullbackEntry ? .65 : .36;
       if (span > 0 &&
           last.close < bars[bars.length - 2].close &&
-          (last.high - max(last.open, last.close)) / span > .36)
+          (last.high - max(last.open, last.close)) / span > maxUpperWickRatio)
         return const EntryPlan(rejection: '完整K线上影过长，等待抛压消化');
     }
     final t1 = !MarketRules.isTPlusZero(quote.code);
