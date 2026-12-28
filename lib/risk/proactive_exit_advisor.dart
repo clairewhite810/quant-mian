@@ -149,6 +149,14 @@ class ProactiveExitAdvisor {
       }
 
       if (bigWaveMode) {
+        // HK T+0 carries ~0.25% round-trip stamp duty: avoid premature noise exits
+        // during the first 90 minutes unless catastrophe stop triggers.
+        if (quote.region == MarketRegion.hkShare &&
+            !isOvernight &&
+            heldSecs < 90 * 60 &&
+            currentGrossReturn > -0.055) {
+          return ProactiveExitDecision.hold;
+        }
         final bjMins = bjNow.hour * 60 + bjNow.minute;
         final isMorningShakeoutWindow =
             isOvernight &&

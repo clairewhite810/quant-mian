@@ -7,7 +7,10 @@ import 'risk/conviction_tier.dart';
 import 'risk/trade_payoff.dart';
 import 'execution/broker_router.dart';
 import 'strategy/ai_copilot_client.dart';
+import 'strategy/empirical_features.dart';
+import 'strategy/multi_sleeve_engine.dart';
 import 'strategy/smart_signal_gate.dart';
+import 'strategy/trained_gbdt_weights.dart';
 import 'widgets/market_panels.dart';
 
 import 'dart:async';
@@ -199,6 +202,26 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
   String _autoPilotLastExitStatus = '';
   Future<void> _exitReports = Future<void>.value();
   final Map<String, DateTime> _stopLossCooldownMap = {};
+  AdaptiveRsrsSnapshot _macroRsrsRegime = AdaptiveRsrsSnapshot.fallbackRange;
+  DateTime _lastMacroRsrsRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<void> _refreshMacroRsrsRegimeIfNeeded() async {
+    final now = DateTime.now();
+    if (now.difference(_lastMacroRsrsRefresh) < const Duration(minutes: 30)) {
+      return;
+    }
+    _lastMacroRsrsRefresh = now;
+    try {
+      final bars = await MarketDataService.instance
+          .fetchRealKLineCandles('510300', limit: 320, frequency: '101')
+          .timeout(const Duration(seconds: 6));
+      if (bars.length >= 100) {
+        _macroRsrsRegime = EmpiricalFeatureExtractor.computeAdaptiveRsrs(bars);
+      }
+    } catch (_) {
+      // Retain last valid macro regime on transient network errors.
+    }
+  }
 
   double get _entryRiskMultiplier {
     final raw = min(
@@ -2034,6 +2057,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
       // 2. 账户状态正常，持续执行全自动盯盘与智能建仓
 
       journal.phase = '读取近期成交和交易冷却';
+      unawaited(_refreshMacroRsrsRegimeIfNeeded());
       final sessionCooldowns = await budget.read(
         journal.phase,
         () => DatabaseHelper.instance.loadSessionEntryCooldowns(DateTime.now()),
@@ -2061,8 +2085,19 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
         heldBucketCounts[bkt] = (heldBucketCounts[bkt] ?? 0) + 1;
       }
 
+      final bool isBearMacro = _macroRsrsRegime.regime == MacroMarketRegime.bear;
+      final double effectiveMaxPortfolioRate =
+          (isBearMacro && !isUsOpenNow && !isAShareOpenNow)
+          ? _macroRsrsRegime.maxExposureRatio
+          : IntradayPolicy.maxExposure;
+      final double targetCashFloor = isBearMacro && !isUsOpenNow
+          ? max(
+              IntradayPolicy.maxResidualIdleCash,
+              _accountInfo.totalEquity * (1.0 - _macroRsrsRegime.maxExposureRatio),
+            )
+          : IntradayPolicy.maxResidualIdleCash;
       final bool needsResidualCashSweep =
-          _accountInfo.availableCash > IntradayPolicy.maxResidualIdleCash;
+          _accountInfo.availableCash > targetCashFloor;
 
       bool isSymbolOrThemeInCooldown(String sym, String name) {
         final String cleanSym = sym.trim().toUpperCase();
@@ -2082,11 +2117,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             DateTime.now().toUtc().difference(stopCoolUtc).inMinutes < 10) {
           return true;
         }
-        if (!isT0Sym &&
-            (_todayTradedSymbols.contains(cleanSym) ||
-                sessionCooldowns.contains(cleanSym))) {
-          return true;
-        }
+        // No daily buy-count or same-day symbol lockout: only keep a 3-min anti-duplicate debounce.
         final lastTradeUtc = _t0WaveCooldownMap[cleanSym];
         if (lastTradeUtc != null &&
             DateTime.now().toUtc().difference(lastTradeUtc).inMinutes < 3) {
@@ -2126,67 +2157,16 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           aShareHeldCount++;
         }
       }
-      const double effectiveMaxPortfolioRate = IntradayPolicy.maxExposure;
       final double maxEquityExposure =
           _accountInfo.totalEquity * effectiveMaxPortfolioRate;
       if (_accountInfo.marketValue >= maxEquityExposure) {
         _reportAutoPilot(
-          '已达当前仓位上限 ${(effectiveMaxPortfolioRate * 100).toStringAsFixed(0)}%，继续监控退出；$_autoPilotLastExitStatus',
+          '已达当前宏观仓位上限 ${(effectiveMaxPortfolioRate * 100).toStringAsFixed(0)}% (${_macroRsrsRegime.label})，继续监控退出；$_autoPilotLastExitStatus',
         );
         return;
       }
 
       const double cashSafetyBuffer = 2.0;
-
-      // When at capacity or low idle cash, rotate stagnant / weak T+0 positions into S-tier leaders.
-      if (_positions.isNotEmpty &&
-          (_positions.length >= maxAllowedPositions ||
-              (_accountInfo.totalEquity > 0 &&
-                  _accountInfo.availableCash < _accountInfo.totalEquity * 0.22))) {
-        final List<MarketStockItem> liveUniverse = MarketDataService.instance
-            .getAllSyncedStocks()
-            .where(
-              (s) =>
-                  s.isValidPrice &&
-                  MarketTradingStatus.isAssetTradableNow(s.code),
-            )
-            .toList();
-        double topMarketScore = 0.0;
-        for (final item in liveUniverse) {
-          if (item.shortTermLargeProfitScore > topMarketScore) {
-            topMarketScore = item.shortTermLargeProfitScore;
-          }
-        }
-        final stagnantPos = AutonomousQuantTradingOrchestrator.instance
-            .findStagnantProfitablePositionForRotation(
-              currentPositions: _positions,
-              topCandidateScore: topMarketScore,
-            );
-        if (stagnantPos != null) {
-          await _executeAutoPilotSell(
-            pos: stagnantPos,
-            reason:
-                "[${stagnantPos.horizonBadge}] 【机会成本带利腾笼换鸟】持仓满 ${stagnantPos.holdingMinutes} 分钟走势平直 (效率比 ${(stagnantPos.curveEfficiencyRatio * 100).toStringAsFixed(0)}%)，锁定净利 +¥${stagnantPos.estimatedNetProfitLoss.toStringAsFixed(2)} 腾出槽位换入 ${topMarketScore.toStringAsFixed(0)} 分主升龙头！",
-            lesson: "在保本正净利前提下主动轮换低效死水仓，提升资金周转复利效率",
-          );
-          await _refreshAccountAndPositions();
-        } else {
-          final weakT0Pos = AutonomousQuantTradingOrchestrator.instance
-              .findWeakT0PositionForLeaderRotation(
-                currentPositions: _positions,
-                topCandidateScore: topMarketScore,
-              );
-          if (weakT0Pos != null) {
-            await _executeAutoPilotSell(
-              pos: weakT0Pos,
-              reason:
-                  "[${weakT0Pos.horizonBadge}] 【去弱留强T+0换仓】持仓满 ${weakT0Pos.holdingMinutes} 分钟走势转弱 (${(weakT0Pos.profitRatio * 100).toStringAsFixed(2)}%)，提前释放资金换入 ${topMarketScore.toStringAsFixed(0)} 分 S级突破龙头！",
-              lesson: "及时切出滞涨转弱的T+0仓位并切换至强势龙头，提升资金复利周转率",
-            );
-            await _refreshAccountAndPositions();
-          }
-        }
-      }
 
       if (_accountInfo.availableCash > cashSafetyBuffer &&
           _positions.length < maxAllowedPositions) {
@@ -2309,12 +2289,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           maxPositionOverride: !activeRiskSwitches.enableSinglePositionCap
               ? 1.0
               : (activeRiskSwitches.allowDynamicConvictionBoost
-                  ? 0.85
+                  ? (isBearMacro ? 0.25 : 0.85)
                   : IntradayPolicy.maxT1Position),
           maxExposureOverride: !activeRiskSwitches.enableSinglePositionCap
-              ? 1.0
+              ? (isBearMacro ? 0.35 : 1.0)
               : (activeRiskSwitches.allowDynamicConvictionBoost
-                  ? 0.98
+                  ? (isBearMacro ? 0.25 : 0.98)
                   : IntradayPolicy.maxT1Exposure),
           maxPositionsOverride:
               (!activeRiskSwitches.enableSinglePositionCap ||
@@ -2328,6 +2308,14 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             ? IntradayPolicy.maxPositions
             : IntradayPolicy.maxT1Positions;
         final scanTime = DateTime.now().toUtc();
+        final bjRankTime = scanTime.add(const Duration(hours: 8));
+        final int bjRankMins = bjRankTime.hour * 60 + bjRankTime.minute;
+        final bool isIntradayT0Prime =
+            bjRankMins >= 9 * 60 + 30 &&
+            bjRankMins < IntradayPolicy.t1TailWindowStartMinutes;
+        final bool isLateDayT1Window =
+            bjRankMins >= IntradayPolicy.t1TailWindowStartMinutes &&
+            bjRankMins < 15 * 60 - IntradayPolicy.t1TailCutoffMinutesToClose;
 
         // Count each first-stage rejection once, so an empty pool is explainable.
         final List<MarketStockItem> pool = [];
@@ -2339,14 +2327,13 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             t1Rejections.update(reason, (count) => count + 1, ifAbsent: () => 1);
           }
         }
-        double candidateScore(MarketStockItem item) => item.isT0
-            ? item.shortTermLargeProfitScore
-            : max(item.shortTermLargeProfitScore, item.t1NextDayContinuationScore);
-        final int breadthTotal = _sentiment.upCount + _sentiment.downCount;
-        final bool hasValidBreadth = breadthTotal >= 50;
-        final double breadthRatio = hasValidBreadth
-            ? (_sentiment.upCount / breadthTotal)
-            : 0.50;
+        double candidateScore(MarketStockItem item) =>
+            MultiSleeveEngine.scoreQuoteForPreScreen(
+              item,
+              isIntradayT0Prime: isIntradayT0Prime,
+              isLateDayT1Window: isLateDayT1Window,
+              maxTicketCap: maxTicketCap,
+            );
 
         for (final item in allUniverse) {
           final entryBlock = IntradayPolicy.entryBlock(
@@ -2381,55 +2368,26 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           } else {
             final minCost =
                 IntradayPolicy.minimumBuyDebit(item.code, item.price);
-            final double barRange = max(0.01, item.high - item.low);
-            final bool excessiveUpperWick =
-                item.high > item.price &&
-                (item.high - item.price) >
-                    barRange * (item.isT0 ? 0.42 : 0.30);
-            final double maxChaseChange = item.isT0
-                ? 8.5
-                : (MarketRules.isWidePriceLimitBoard(item.code) ? 14.5 : 7.8);
-            final bool meetsVelocityChange = item.isT0
-                ? (needsResidualCashSweep
-                    ? (item.change >= 0.20 ||
-                        (item.volRatio >= 1.25 && item.change >= 0.05))
-                    : (item.change >= 0.45 ||
-                        (item.volRatio >= 1.5 && item.change >= 0.25)))
-                : (item.change >= 1.20 ||
-                    (item.volRatio >= 1.8 && item.change >= 0.90));
-            final double minStrength = item.isT0
-                ? (needsResidualCashSweep ? 0.45 : 0.52)
-                : 0.65;
-            final double minAlphaThreshold = item.isT0 && needsResidualCashSweep
-                ? 56.0
-                : max(
-                    (_accountInfo.totalEquity > 0 &&
-                            (_accountInfo.availableCash /
-                                    _accountInfo.totalEquity) >
-                                0.15)
-                        ? min(_evolvedPolicy.minEntryAlphaScore, 64.0)
-                        : _evolvedPolicy.minEntryAlphaScore,
-                    isExtremeTurbulence ? 72.0 : 60.0,
-                  );
+            final bool isEuphoriaSpike =
+                item.ibsValue >= 0.84 && item.change >= 3.2;
+            final double maxChange = item.isT0 ? 4.5 : 3.6;
+            final double minChange = item.isT0 ? -2.8 : -3.8;
+            final bool hypeBlowOff =
+                !MarketRules.isEtf(item.code) &&
+                (item.amplitude > 6.5 || item.volRatio > 2.8);
+            final double minPreScore = isExtremeTurbulence ? 68.0 : 54.0;
             if (!item.isT0 && minCost > t1Budget) {
               reason = 'T+1额度不足以买入最小交易单位（含费用）';
             } else if (minCost > min(deployableCash, maxTicketCap)) {
               reason = '单票资金不足最小交易单位';
-            } else if (!item.isT0 &&
-                hasValidBreadth &&
-                breadthRatio < 0.30 &&
-                candidateScore(item) < 76.0) {
-              reason = '极弱冰点尾盘仅放行高确定性T+1龙头';
-            } else if (!meetsVelocityChange ||
-                item.change > maxChaseChange ||
-                excessiveUpperWick ||
-                item.isLimitUp ||
+            } else if (item.isLimitUp ||
                 item.isLimitDown ||
-                !item.isAboveVwap ||
-                item.intradayStrength < minStrength ||
-                (!item.isT0 && item.volRatio < 1.25) ||
-                candidateScore(item) < minAlphaThreshold) {
-              reason = '初筛信号未达标';
+                isEuphoriaSpike ||
+                hypeBlowOff ||
+                item.change > maxChange ||
+                item.change < minChange ||
+                candidateScore(item) < minPreScore) {
+              reason = '防追高/低波初筛过滤';
             }
           }
           if (reason != null) {
@@ -2440,44 +2398,14 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           }
         }
 
-        // C. 【跨市场混合大额盈利综合排序】：优先排布高弹性T+0日内复利龙头与放量加速主升标的
-        final bjRankTime = scanTime.add(const Duration(hours: 8));
-        final int bjRankMins = bjRankTime.hour * 60 + bjRankTime.minute;
-        final bool isIntradayT0Prime =
-            bjRankMins >= 9 * 60 + 30 &&
-            bjRankMins < IntradayPolicy.t1TailWindowStartMinutes;
-        final bool isLateDayT1Window =
-            bjRankMins >= IntradayPolicy.t1TailWindowStartMinutes &&
-            bjRankMins < 15 * 60 - IntradayPolicy.t1TailCutoffMinutesToClose;
+        // Empirical pre-screen ranking: prioritize zero-stamp-duty T+0 ETFs & low-vol setups.
         double computeHybridProfitRank(MarketStockItem item) {
           final String bkt = _resolveMarketMixBucket(item.code, item.region);
           final int curCnt = heldBucketCounts[bkt] ?? 0;
           final double mixBonus = curCnt == 0
-              ? 5.0
-              : (curCnt == 1 ? 2.0 : 0.0);
-          final double sweetSpotBonus =
-              (item.price >= 1.5 && item.price * 100 <= maxTicketCap * 0.92)
               ? 4.0
-              : 0.0;
-          final double t0VelocityBonus =
-              (item.isT0 && isIntradayT0Prime) ? 6.0 : 0.0;
-          final double lateT1Bonus = (!item.isT0 &&
-                  isLateDayT1Window &&
-                  item.t1NextDayContinuationScore >= 76.0 &&
-                  item.intradayStrength >= 0.72)
-              ? 5.0
-              : 0.0;
-          final double momentumAccelerationBonus = (item.volRatio >= 1.8 &&
-                  item.intradayStrength >= 0.68 &&
-                  item.activeBuyFlowRatio >= 0.55)
-              ? 5.0
-              : 0.0;
-          return candidateScore(item) +
-              mixBonus +
-              sweetSpotBonus +
-              t0VelocityBonus +
-              lateT1Bonus +
-              momentumAccelerationBonus;
+              : (curCnt == 1 ? 1.5 : 0.0);
+          return candidateScore(item) + mixBonus;
         }
 
         final ranks = {for (final item in pool) item.code: computeHybridProfitRank(item)};
@@ -2493,7 +2421,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
         var openedInThisTick = 0;
         var checkedCount = 0, checkedT1 = 0, openedT1 = 0;
         var verifiedQuotes = 0, readSeries = 0, acceptedPlans = 0, submitted = 0;
-        final int maxOpensThisTick = needsResidualCashSweep ? 6 : 3;
+        final int maxOpensThisTick = needsResidualCashSweep ? 12 : 6;
         final int maxChecks = needsResidualCashSweep
             ? 60
             : (idleCashRatio > 0.30 ? 40 : (highIdleCash ? 32 : 24));
@@ -2530,8 +2458,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               () => Future.wait([
                 market.fetchRealKLineCandles(stock.code, limit: 40, frequency: '5'),
                 market.fetchRealKLineCandles(stock.code, limit: 30, frequency: '15'),
-                if (!stock.isT0)
-                  market.fetchRealKLineCandles(stock.code, limit: 40, frequency: '101'),
+                market.fetchRealKLineCandles(stock.code, limit: 80, frequency: '101'),
               ]),
               limit: const Duration(seconds: 8),
             );
@@ -2608,11 +2535,26 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           readSeries++;
           final evalCandles = series.first;
           final raw15m = series.length > 1 ? series[1] : const <MarketCandle>[];
-          final dailySeries = !s.isT0 && series.length > 2
+          final dailySeries = series.length > 2
               ? series[2]
               : const <MarketCandle>[];
 
-          // Pre-plan 15m Multi-Agent Committee + AI Copilot + ML + Chip evaluation
+          // Evaluate unified walk-forward LightGBM + Ridge + 3-sleeve empirical model.
+          final sleeveDecision = MultiSleeveEngine.evaluateCandidate(
+            quote: fresh,
+            candles5m: evalCandles,
+            candles15m: raw15m,
+            dailyCandles: dailySeries,
+            macroRegime: _macroRsrsRegime,
+            referenceNotional: min(_accountInfo.availableCash, _accountInfo.totalEquity * 0.45),
+            nowUtc: DateTime.now().toUtc(),
+          );
+          if (!sleeveDecision.accepted) {
+            reject(s, sleeveDecision.rejection ?? '三线实证策略拦截');
+            continue;
+          }
+
+          // Pre-plan 15m Multi-Agent Committee + AI Copilot + real ML + Chip evaluation
           final asOf15m = DateTime.now().toUtc();
           final k15m = raw15m.where((c) => c.symbol == s.code && c.market == s.region &&
               c.isValid && c.isComplete && !c.closeTime.isAfter(asOf15m) &&
@@ -2620,9 +2562,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               c.closeTime.difference(c.openTime) == const Duration(minutes: 15)).toList()
               ..sort((a, b) => a.closeTime.compareTo(b.closeTime));
           MultiAgentConsensus? consensus15m;
-          double? mlEnsembleScore;
+          double? mlEnsembleScore = sleeveDecision.mlPrediction?.score0To100;
           String? chipSignalLabel;
-          final triggeredEntrySkills = <String>[];
+          final triggeredEntrySkills = <String>[sleeveDecision.sleeveName];
           MarketRegime? entryRegime;
           if (k15m.length >= 12 &&
               (asOf15m.difference(k15m.last.closeTime) <=
@@ -2669,9 +2611,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                   .map((sk) => sk.skillName)
                   .toList();
               triggeredEntrySkills.addAll(bulls);
-              final mlRes = HenryQuantAnalysisSuite.instance
-                  .evaluateMlEnsembleScore(k15m, quote: fresh);
-              mlEnsembleScore = mlRes.ensembleTotalScore;
+              mlEnsembleScore ??= HenryQuantAnalysisSuite.instance
+                  .evaluateMlEnsembleScore(k15m, quote: fresh)
+                  .ensembleTotalScore;
               final chipRes = HenryQuantAnalysisSuite.instance
                   .evaluateChipFactorsAndSignals(k15m, quote: fresh);
               chipSignalLabel = chipRes.chipSignalLabel;
@@ -2703,6 +2645,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             riskSwitches: riskSwitches,
             consensusBullScore: consensus15m?.netBullScore,
             enforceTailT1Window: true,
+            allowPullbackEntry: sleeveDecision.isPullbackSetup,
             remainingOpenRisk: IntradayPolicy.remainingOpenRisk(
               _positions,
               baseUnitRisk,
@@ -2733,7 +2676,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               shares: plan.shares,
               entryFill: plan.maxEntryPrice,
               totalRoundTripCosts: estPayoff.targetCosts,
-              candidateAlphaScore: candidateScore(fresh),
+              candidateAlphaScore: sleeveDecision.compositeScore0To100,
               marketUpRatio: marketUpRatio,
               confirmedRetest: plan.confirmedRetest,
               consensus15m: consensus15m,
@@ -2741,8 +2684,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               chipSignalLabel: chipSignalLabel,
               bullSkillCount: triggeredEntrySkills.length,
               residualCashSweep:
-                  _accountInfo.availableCash >
-                  IntradayPolicy.maxResidualIdleCash,
+                  _accountInfo.availableCash > targetCashFloor,
+              allowPullbackEntry: sleeveDecision.isPullbackSetup,
+              minMoveToCostRatio: s.region == MarketRegion.hkShare ? 2.8 : 2.5,
             ),
           );
           if (!gate.accepted) {
@@ -2761,9 +2705,8 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               continue;
             }
 
-            final String jevBadge = consensus15m != null
-                ? "${gate.badge}[${triggeredEntrySkills.length}项技能·ML${(mlEnsembleScore ?? 0).toStringAsFixed(0)}分·${chipSignalLabel ?? '稳健'}·${plan.convictionTier.label}]"
-                : "${gate.badge} · ${plan.convictionTier.label}${plan.convictionTier == ConvictionTier.excellent ? '(动态放量)' : ''}";
+            final String jevBadge =
+                "${sleeveDecision.summary}·${_macroRsrsRegime.label}";
 
             String assignedSlotType;
             if (s.region == MarketRegion.hkShare) {
@@ -8131,7 +8074,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          "机器学习集成总分: ${mlScore.ensembleTotalScore.toStringAsFixed(1)}分 (三模型一致性 ${mlScore.modelConsistency.toStringAsFixed(1)}% · Purge/Embargo防前视核验通过)",
+                          "Walk-Forward 实证集成总分: ${mlScore.ensembleTotalScore.toStringAsFixed(1)}分 (模型一致性 ${mlScore.modelConsistency.toStringAsFixed(1)}% · ${_macroRsrsRegime.label})",
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -8140,7 +8083,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          "XGBoost: ${mlScore.xgboostScore.toStringAsFixed(1)} | LightGBM: ${mlScore.lightgbmScore.toStringAsFixed(1)} | 随机森林: ${mlScore.randomForestScore.toStringAsFixed(1)} | 基础多因子: ${mlScore.baseFactorScore.toStringAsFixed(1)}",
+                          "LightGBM实证树: ${mlScore.lightgbmScore.toStringAsFixed(1)} | Ridge线性回归: ${mlScore.randomForestScore.toStringAsFixed(1)} | 低波顺势基础分: ${mlScore.baseFactorScore.toStringAsFixed(1)}",
                           style: const TextStyle(
                             fontSize: 12,
                             color: Color(0xFF4338CA),
@@ -8160,7 +8103,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    "国泰君安 Alpha191 截面分: ${a191.alpha191CompositeScore.toStringAsFixed(1)} (Alpha001=${(a191.alpha001 * 100).toStringAsFixed(0)}% / Alpha006=${(a191.alpha006 * 100).toStringAsFixed(0)}% / Alpha012=${(a191.alpha012 * 100).toStringAsFixed(0)}% / Alpha101=${(a191.alpha101 * 100).toStringAsFixed(0)}%) | 基本面PIT杜邦质量分: ${a191.dupontQualityScore.toStringAsFixed(1)} (现金流/净利=${a191.cashFlowToNetProfit.toStringAsFixed(2)}, ROE同比+${(a191.roeYoYChange * 100).toStringAsFixed(1)}%)",
+                    "量价Alpha截面分: ${a191.alpha191CompositeScore.toStringAsFixed(1)} (Alpha012=${(a191.alpha012 * 100).toStringAsFixed(0)}% / Alpha101=${(a191.alpha101 * 100).toStringAsFixed(0)}%) | 低波趋势质量分: ${a191.dupontQualityScore.toStringAsFixed(1)} (年化波动率=${(a191.volatility20d * 100).toStringAsFixed(1)}%, 20日动量=${(a191.momentum20d * 100).toStringAsFixed(1)}%, 样本外PF=${TrainedGbdtModels.verifiedUnifiedOosProfitFactor.toStringAsFixed(2)})",
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black87,

@@ -365,7 +365,12 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
 
       if (account.isCircuitBreakerActive)
         return _rejectAndAudit(order, account.circuitBreakerReason);
-      final entryBlock = IntradayPolicy.entryBlock(order.symbol, now: _clock());
+      final switches = RiskSwitchStore.instance.current;
+      final entryBlock = IntradayPolicy.entryBlock(
+        order.symbol,
+        now: _clock(),
+        switches: switches,
+      );
       if (entryBlock != null) return _rejectAndAudit(order, entryBlock);
       if (order.maxEntryPrice != null &&
           executedPrice > order.maxEntryPrice!) {
@@ -387,7 +392,6 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
               order.entryAtr! <= 0)) {
         return _rejectAndAudit(order, '自动开仓缺少有效ATR风险依据');
       }
-      final switches = RiskSwitchStore.instance.current;
       final highUtil = switches.enableHighCapitalUtilization;
       final basePosCap = highUtil
           ? IntradayPolicy.highUtilMaxPosition
@@ -408,16 +412,17 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
           ? max(baseT1PosCap, order.approvedPositionCapRatio ?? baseT1PosCap)
           : 1.0;
       final boostRiskFactor = !switches.enableSinglePositionCap
-          ? 5.0
-          : (effectivePosCap > basePosCap
-              ? (highUtil ? 4.5 : 3.5)
-              : (highUtil ? IntradayPolicy.highUtilRiskBoost : 1.0));
+          ? 9.0
+          : (highUtil
+              ? (effectivePosCap >= 0.65 ? 9.5 : 7.0)
+              : (effectivePosCap > basePosCap ? 3.5 : 1.0));
 
       if (order.automated && order.entryAtr != null) {
         final stop = IntradayPolicy.initialStopDistance(
           order.symbol,
           executedPrice,
           order.entryAtr!,
+          wideBoardBreathing: highUtil,
         );
         final risk = TradePayoff.lossAtStop(
           symbol: order.symbol, shares: order.shares, entryFill: executedPrice,
@@ -429,7 +434,7 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
           IntradayPolicy.performanceRiskMultiplier(performance),
         );
         final effectivePerfMult = highUtil && account.entryRiskMultiplier >= 1.0
-            ? max(0.75, rawPerfMult)
+            ? 1.0
             : rawPerfMult;
         final riskLimit =
             account.totalEquity *
@@ -439,7 +444,8 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
         if (risk > riskLimit + 0.000001) {
           return _rejectAndAudit(order, '最新成交价下的预计止损超出单笔风险预算');
         }
-        if (risk > IntradayPolicy.remainingOpenRisk(_memoryPositions, riskLimit) + 0.000001) {
+        if (!highUtil &&
+            risk > IntradayPolicy.remainingOpenRisk(_memoryPositions, riskLimit) + 0.000001) {
           return _rejectAndAudit(order, '预计止损超出组合风险预算');
         }
       }
@@ -463,9 +469,10 @@ class PaperTradingAdapter implements BaseBrokerAdapter {
                 _memoryPositions.where((p) => !p.isT0).length,
                 maxPositionOverride: effectiveT1PosCap,
                 maxExposureOverride: effectiveT1ExpCap,
-                maxPositionsOverride: switches.enableSinglePositionCap
-                    ? null
-                    : IntradayPolicy.maxPositions,
+                maxPositionsOverride:
+                    (!switches.enableSinglePositionCap || highUtil)
+                    ? IntradayPolicy.maxPositions
+                    : null,
               )) {
         return _rejectAndAudit(order, 'T+1超过仓位额度（${IntradayPolicy.t1LimitsLabel}）');
       }

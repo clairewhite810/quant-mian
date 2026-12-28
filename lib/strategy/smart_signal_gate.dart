@@ -18,6 +18,8 @@ class SmartGateInput {
   final String? chipSignalLabel;
   final int bullSkillCount;
   final bool residualCashSweep;
+  final bool allowPullbackEntry;
+  final double? minMoveToCostRatio;
 
   const SmartGateInput({
     required this.quote,
@@ -34,6 +36,8 @@ class SmartGateInput {
     this.chipSignalLabel,
     this.bullSkillCount = 0,
     this.residualCashSweep = false,
+    this.allowPullbackEntry = false,
+    this.minMoveToCostRatio,
   });
 }
 
@@ -121,7 +125,7 @@ class SmartSignalGate {
       );
     }
 
-    if (!quote.isAboveVwap) {
+    if (!input.allowPullbackEntry && !quote.isAboveVwap) {
       return const SmartGateDecision(
         accepted: false,
         rejection: '现价位于分时均价线(VWAP)下方，买盘承接不足',
@@ -130,7 +134,16 @@ class SmartSignalGate {
       );
     }
 
-    if (quote.intradayStrength < 0.45) {
+    if (input.allowPullbackEntry && quote.ibsValue >= 0.82) {
+      return const SmartGateDecision(
+        accepted: false,
+        rejection: '日内IBS>=82%属于情绪追高区，拒绝买顶',
+        compositeConfidence: 0.0,
+        badge: '防追高拦截',
+      );
+    }
+
+    if (!input.allowPullbackEntry && quote.intradayStrength < 0.45) {
       return const SmartGateDecision(
         accepted: false,
         rejection: '日内收盘强度偏弱(<45%)，防范冲高回落',
@@ -139,7 +152,8 @@ class SmartSignalGate {
       );
     }
 
-    if (upRatio < 0.38 &&
+    if (!input.allowPullbackEntry &&
+        upRatio < 0.38 &&
         !input.confirmedRetest &&
         quote.intradayStrength < 0.58) {
       return const SmartGateDecision(
@@ -152,7 +166,7 @@ class SmartSignalGate {
 
     if (input.candles5m.length >= 15) {
       final rsi14 = MarketCandle.calculateRsi(input.candles5m, period: 14);
-      if (rsi14 < 42.0) {
+      if (!input.allowPullbackEntry && rsi14 < 42.0) {
         return const SmartGateDecision(
           accepted: false,
           rejection: '5分钟动量偏弱(RSI<42)，等待多头转强',
@@ -266,7 +280,8 @@ class SmartSignalGate {
         (input.atr * 3.0) / input.entryFill,
         quote.amplitude / 100.0,
       );
-      if (expectedMoveRatio < roundTripCostRatio * 1.8) {
+      final double reqMultiple = input.minMoveToCostRatio ?? 1.8;
+      if (expectedMoveRatio < roundTripCostRatio * reqMultiple) {
         return const SmartGateDecision(
           accepted: false,
           rejection: '标的波动弹性不足以覆盖交易摩擦成本',

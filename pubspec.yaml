@@ -1,7 +1,7 @@
 name: quant_app
 description: "Professional Quantitative Research and Multi-Agent Trading Terminal."
 publish_to: 'none'
-version: 2.4.0+145
+version: 2.5.0+146
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

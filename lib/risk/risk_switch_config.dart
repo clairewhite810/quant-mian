@@ -87,7 +87,7 @@ class RiskSwitchConfig {
     }
 
     return RiskSwitchConfig(
-      enableDailyLossLock: readBool('enableDailyLossLock', true),
+      enableDailyLossLock: readBool('enableDailyLossLock', false),
       enableDrawdownCircuitBreaker: readBool(
         'enableDrawdownCircuitBreaker',
         true,
@@ -136,7 +136,7 @@ class RiskSwitchConfig {
 
 /// Persisted singleton store for [RiskSwitchConfig].
 class RiskSwitchStore {
-  static const String storageKey = 'quant_risk_switch_config_v1';
+  static const String storageKey = 'quant_risk_switch_config_v2';
 
   RiskSwitchStore._();
 
@@ -153,6 +153,7 @@ class RiskSwitchStore {
       final raw = prefs.getString(storageKey);
       if (raw == null || raw.isEmpty) {
         notifier.value = const RiskSwitchConfig(
+          enableDailyLossLock: false,
           enableHighCapitalUtilization: true,
         );
         return;

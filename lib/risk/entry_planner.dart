@@ -102,6 +102,7 @@ class EntryPlanner {
     RiskSwitchConfig riskSwitches = const RiskSwitchConfig(),
     double? consensusBullScore,
     bool enforceTailT1Window = false,
+    bool allowPullbackEntry = false,
   }) {
     final clock = (now ?? DateTime.now()).toUtc();
     final block = IntradayPolicy.entryBlock(
@@ -221,10 +222,13 @@ class EntryPlanner {
         if (slow <= previousSlow)
           return const EntryPlan(rejection: '20周期均线尚未上行');
       }
-      if (average < slow ||
-          quote.price < slow ||
-          bars.last.close < bars[bars.length - 2].low)
+      if (!allowPullbackEntry &&
+          (average < slow ||
+              quote.price < slow ||
+              bars.last.close < bars[bars.length - 2].low))
         return const EntryPlan(rejection: '短周期趋势未确认或结构破位');
+      if (allowPullbackEntry && quote.ibsValue >= 0.82)
+        return const EntryPlan(rejection: '日内处于高位追涨区间(IBS>=82%)，拒绝买顶');
       if (quote.change > policy.maxChaseChangePct ||
           quote.price > average * policy.maxEmaExtensionRatio)
         return const EntryPlan(rejection: '涨幅或均线乖离超过入场上限');

@@ -1109,42 +1109,15 @@ class PriceActionAgent {
 }
 
 // ============================================================================
-// 模块六：全自动量化交易自主反思升级智能体总控中心 (AutonomousQuantTradingOrchestrator)
-//         打通「多市场扫描 -> 委员会共识与元标注 -> 扣费净盈亏比核准 -> 半凯利定仓 ->
-//               五阶棘轮锁利/防洗盘双周期止损 -> 平仓归因自省进化」全闭环
+// 模块六：全自动量化交易归因与仓位协同中心 (AutonomousQuantTradingOrchestrator)
 // ============================================================================
-
-class AutoPilotCandidateDecision {
-  final MarketStockItem quote;
-  final MultiAgentConsensus consensus;
-  final JevTypedDecision jevDecision;
-  final int approvedHands;
-  final double orderNotional;
-  final double netRewardToRisk;
-  final List<String> triggeredSkillNames;
-  final String slotType;
-
-  const AutoPilotCandidateDecision({
-    required this.quote,
-    required this.consensus,
-    required this.jevDecision,
-    required this.approvedHands,
-    required this.orderNotional,
-    required this.netRewardToRisk,
-    required this.triggeredSkillNames,
-    required this.slotType,
-  });
-}
 
 class AutonomousQuantTradingOrchestrator {
   static final AutonomousQuantTradingOrchestrator instance =
       AutonomousQuantTradingOrchestrator._init();
 
   final PriceActionAgent paAgent;
-  final PortfolioRiskBudgetEngine riskBudgetEngine;
   final SimulationFeeModel feeModel;
-  final MarketDataValidator validator;
-  final CircuitBreaker circuitBreaker;
 
   /// 记录每个持仓入场时激活的策略技能与市场状态，供平仓时精准归因反思
   final Map<String, List<String>> _entrySkillsBySymbol = {};
@@ -1152,17 +1125,11 @@ class AutonomousQuantTradingOrchestrator {
 
   AutonomousQuantTradingOrchestrator._init()
     : paAgent = PriceActionAgent(srDetector: const SupportResistanceDetector()),
-      riskBudgetEngine = const PortfolioRiskBudgetEngine(),
-      feeModel = const SimulationFeeModel(),
-      validator = const MarketDataValidator(),
-      circuitBreaker = const CircuitBreaker();
+      feeModel = const SimulationFeeModel();
 
   AutonomousQuantTradingOrchestrator({
     PriceActionAgent? paAgent,
-    this.riskBudgetEngine = const PortfolioRiskBudgetEngine(),
     this.feeModel = const SimulationFeeModel(),
-    this.validator = const MarketDataValidator(),
-    this.circuitBreaker = const CircuitBreaker(),
   }) : paAgent =
            paAgent ??
            PriceActionAgent(srDetector: const SupportResistanceDetector());
@@ -1181,273 +1148,6 @@ class AutonomousQuantTradingOrchestrator {
     } else {
       _entryRegimeBySymbol[clean] = regime;
     }
-  }
-
-  /// 聪明钱五档盘口微观资金流乘数 (Smart-Money Order-Flow Microstructure Multiplier)：
-  /// 融合五档委比 OBI、外盘主动买盘占比与买卖一档量加权微价格 (Micro-Price) 领先度，动态微调凯利定仓乘数 [0.88, 1.16]
-  double computeSmartMoneyMicrostructureMultiplier(MarketStockItem quote) {
-    double boost = 1.0;
-    final double obi = quote.orderBookImbalance;
-    final double flow = quote.activeBuyFlowRatio;
-    if (obi >= 0.18 && flow >= 0.56) {
-      boost += 0.10;
-    } else if (obi >= 0.08 && flow >= 0.52) {
-      boost += 0.05;
-    } else if (obi < 0.0 || flow < 0.49) {
-      boost -= 0.08;
-    }
-    if (quote.bidPrices.isNotEmpty &&
-        quote.askPrices.isNotEmpty &&
-        quote.bidPrices.first > 0 &&
-        quote.askPrices.first > 0 &&
-        quote.price > 0) {
-      final int bv = quote.bidVolumes.isNotEmpty
-          ? max(1, quote.bidVolumes.first)
-          : 1;
-      final int av = quote.askVolumes.isNotEmpty
-          ? max(1, quote.askVolumes.first)
-          : 1;
-      final double microPrice =
-          (quote.bidPrices.first * av + quote.askPrices.first * bv) / (bv + av);
-      if (microPrice > quote.price * 1.0003) {
-        boost += 0.05; // 买一量显著大于卖一量，微价格领先最新成交价向上牵引
-      }
-    }
-    return boost.clamp(0.88, 1.16);
-  }
-
-  /// 盘口五档微观结构防滑点校验：拦截买卖点差过大 (>0.38%) 或盘口买盘严重枯竭的标的
-  bool passesMicrostructureSpreadGuard(MarketStockItem quote) {
-    if (quote.bidPrices.isNotEmpty &&
-        quote.askPrices.isNotEmpty &&
-        quote.bidPrices.first > 0 &&
-        quote.askPrices.first > 0 &&
-        quote.price > 0) {
-      final double spread = (quote.askPrices.first - quote.bidPrices.first)
-          .abs();
-      final double spreadRatio = spread / quote.price;
-      final bool isEtf = MarketRules.isEtf(quote.code);
-      if (spreadRatio > (isEtf ? 0.0025 : 0.0038)) {
-        return false; // 盘口点差过大，拒绝盲目吃单损耗
-      }
-    }
-    if (quote.orderBookImbalance < -0.12 || quote.activeBuyFlowRatio < 0.46) {
-      return false;
-    }
-    return true;
-  }
-
-  /// 第一步：对候选标的执行「分时上升曲线 + 5m/15m 双周期K线 + 四角色委员会 + 扣费净盈亏比 + 半凯利风险预算」全栈核验
-  AutoPilotCandidateDecision? evaluateEntryCandidate({
-    required MarketStockItem quote,
-    required List<MarketCandle> candles15m,
-    required List<MarketCandle> candles5m,
-    required AccountInfo account,
-    required double peakEquity,
-    Map<String, bool>? enabledSkills,
-    double fastMaPeriod = 5.0,
-    double slowMaPeriod = 20.0,
-  }) {
-    final String sym = quote.code.trim().toUpperCase();
-    final reflection = AutonomousReflectionEngine.instance;
-
-    // 1. 开市状态、行情有效性、三级熔断与自省隔离池核验
-    // 全天候支持全自动托管扫描与建仓
-    if (!quote.isValidPrice ||
-        quote.isJunkOrStStock ||
-        quote.isLimitUp ||
-        quote.isLimitDown) {
-      return null;
-    }
-    if (reflection.isSymbolInReflectionQuarantine(sym)) return null;
-    if (quote.hasRealOrderBook && !passesMicrostructureSpreadGuard(quote)) {
-      return null;
-    }
-
-    final breakerState = circuitBreaker.evaluate(
-      currentEquity: account.totalEquity,
-      initialEquityToday: account.initialCapital,
-      realizedDailyPnL: account.todayPnl - account.floatingPnl,
-      peakEquity: max(account.totalEquity, peakEquity),
-    );
-    if (breakerState.halted ||
-        account.isCircuitBreakerActive ||
-        !account.isLedgerConsistent) {
-      return null;
-    }
-
-    // 2. 多周期 (15m 趋势结构 + 5m 微观起跳) 分形动量协同核验 (MTF Alignment)
-    final List<MarketCandle> activeCandles = candles15m.length >= 20
-        ? candles15m
-        : candles5m;
-    if (activeCandles.length < 20) return null;
-
-    if (candles15m.length >= 15 && candles5m.length >= 12) {
-      final double ema5On5m = MarketCandle.calculateEma(candles5m, 5);
-      final double ema10On5m = MarketCandle.calculateEma(candles5m, 10);
-      final String fractal5m = KhQuantStrategyEngine.instance
-          .detectChanLun3BarFractal(candles5m);
-      // 5m 级别必须站上 EMA10 且不得处于 5m 顶分型跳水态
-      if (quote.price < ema10On5m * 0.9975 ||
-          ema5On5m < ema10On5m * 0.9965 ||
-          fractal5m == '顶分型见顶警示') {
-        return null;
-      }
-    }
-
-    final double ema5 = MarketCandle.calculateEma(activeCandles, 5);
-    final double ema10 = MarketCandle.calculateEma(activeCandles, 10);
-    final double rsi14 = MarketCandle.calculateRsi(activeCandles, period: 14);
-
-    // 3. 防买顶硬核护栏：拦截悬空偏离 EMA5、RSI 超买、高潮衰竭长上影线
-    final bool isEtf = MarketRules.isEtf(sym);
-    final double maxEmaExt = isEtf
-        ? min(1.0095, reflection.adaptiveMaxEma5ExtensionRatio)
-        : reflection.adaptiveMaxEma5ExtensionRatio;
-    if (ema5 > 0 && quote.price > ema5 * maxEmaExt) return null;
-    if (quote.price < ema10 * 0.9965 || rsi14 > 73.0) return null;
-    if (MarketCandle.hasClimaxExhaustionRisk(activeCandles)) return null;
-
-    // 4. Jev 强类型三字段决策与多因子技能评估
-    final jev = KhQuantStrategyEngine.instance.evaluateJevTypedDecision(
-      activeCandles,
-      isHolding: false,
-    );
-    if (jev.action == 'sell' ||
-        jev.riskFlag >= 0.44 ||
-        jev.chanLunFractal == '顶分型见顶警示') {
-      return null;
-    }
-
-    final double currentDd = peakEquity > account.totalEquity
-        ? (peakEquity - account.totalEquity) / peakEquity
-        : 0.0;
-
-    final consensus = paAgent.evaluateSetup(
-      symbol: sym,
-      candles: activeCandles,
-      baseEquity: account.totalEquity,
-      enabledSkills: enabledSkills,
-      fastMaPeriod: fastMaPeriod,
-      slowMaPeriod: slowMaPeriod,
-      stance: PaDecisionStance.balanced,
-      isHolding: false,
-      currentDrawdownRatio: currentDd,
-    );
-
-    if (consensus.isVetoedByRisk ||
-        consensus.signalAction != SignalAction.buy) {
-      return null;
-    }
-
-    // 5. 组合风险预算与半凯利定仓（确保单笔金额 >= ¥1,400 摊薄固定最低佣金损耗）
-    final garchStat = InstitutionalQuantSuite.instance.evaluateGarchAndStatArb(
-      activeCandles,
-    );
-    int hands = riskBudgetEngine.computeRiskBudgetedHands(
-      accountEquity: account.totalEquity,
-      availableCash: account.availableCash,
-      entryPrice: quote.price,
-      stopLossPrice: consensus.hardStopLossPrice,
-      currentDrawdownRatio: currentDd,
-      annualizedVolatility: garchStat.garchConditionalVolAnnualized,
-      maxSlotNotionalRatio: 0.42,
-      kellyMultiplier:
-          reflection.kellyStreakMultiplier *
-          computeSmartMoneyMicrostructureMultiplier(quote),
-      symbol: sym,
-    );
-    if (hands < 1) return null;
-
-    // 盘口五档卖盘深度冲击保护：单笔申报手数不超过卖一至卖五总挂单量的 60%，防止吃穿薄盘口产生冲击滑点
-    if (quote.askVolumes.isNotEmpty) {
-      final int totalAskLots = quote.askVolumes.fold<int>(
-        0,
-        (a, b) => a + max(0, b),
-      );
-      final int minRequiredHands = MarketRules.minBuyHands(sym);
-      if (totalAskLots >= minRequiredHands * 2) {
-        final int depthCapHands = max(
-          minRequiredHands,
-          (totalAskLots * 0.60).floor(),
-        );
-        if (hands > depthCapHands) {
-          hands = depthCapHands;
-        }
-      }
-    }
-
-    final double orderNotional = hands * 100.0 * quote.price;
-    final double minEfficientNotional = min(
-      1600.0,
-      max(1200.0, account.totalEquity * 0.15),
-    );
-    if (orderNotional < minEfficientNotional) return null;
-
-    // 6. 实盘级双边规费+滑点后净盈亏比终审
-    final int shares = hands * 100;
-    final entryFee = feeModel.calculate(
-      action: OrderAction.buy,
-      referencePrice: quote.price,
-      shares: shares,
-      symbol: sym,
-      includeSlippageInFee: true,
-    );
-    final exitFee = feeModel.calculate(
-      action: OrderAction.sell,
-      referencePrice: consensus.targetTakeProfitPrice,
-      shares: shares,
-      symbol: sym,
-      includeSlippageInFee: true,
-    );
-    final double roundTripFee = entryFee.total + exitFee.total;
-    final double grossReward =
-        (consensus.targetTakeProfitPrice - quote.price).abs() * shares;
-    final double grossRisk =
-        max(
-          quote.price * 0.006,
-          (quote.price - consensus.hardStopLossPrice).abs(),
-        ) *
-        shares;
-    final double netReward = max(0.0, grossReward - roundTripFee);
-    final double netRisk = grossRisk + roundTripFee;
-    final double netRr = netReward / max(1.0, netRisk);
-
-    if (netRr < reflection.adaptiveMinProfitLossRatio || netReward < 16.0) {
-      return null;
-    }
-
-    final skills = QuantSkillRegistry.instance.evaluateAll(
-      activeCandles,
-      enabledToggles: enabledSkills,
-      fastPeriod: fastMaPeriod,
-      slowPeriod: slowMaPeriod,
-    );
-    final triggered = skills
-        .where((s) => s.isBullish)
-        .map((s) => s.skillName)
-        .toList();
-
-    final String slotType = quote.region == MarketRegion.usShare
-        ? "美股T+0动量仓"
-        : (quote.region == MarketRegion.hkShare
-              ? "港股T+0高弹仓"
-              : (quote.isT0
-                    ? "短线T+0仓"
-                    : (MarketRules.isWidePriceLimitBoard(sym)
-                          ? "双创20%高爆仓"
-                          : "短线T+1波段仓")));
-
-    return AutoPilotCandidateDecision(
-      quote: quote,
-      consensus: consensus,
-      jevDecision: jev,
-      approvedHands: hands,
-      orderNotional: orderNotional,
-      netRewardToRisk: netRr,
-      triggeredSkillNames: triggered,
-      slotType: slotType,
-    );
   }
 
   /// 零误差分批止盈买入规费边际核算器：
@@ -1503,76 +1203,6 @@ class AutonomousQuantTradingOrchestrator {
       stopLoss: max(0.01, stock.price - stopDist),
       takeProfit: stock.price + targetDist,
     );
-  }
-
-  /// 机会成本带利腾笼换鸟评估器 (Opportunity-Cost Capital Rotation)：
-  /// 当遇到极高分主升龙头 (候选评分 >= 80) 时，检索当前持仓中“已跨过规费安全垫实现正净利、但效率比低且斜率停滞”的死水仓，安全带利腾出槽位与资金！
-  PositionItem? findStagnantProfitablePositionForRotation({
-    required List<PositionItem> currentPositions,
-    required double topCandidateScore,
-  }) {
-    if (topCandidateScore < 88.0 || currentPositions.isEmpty) return null;
-    const int minHoldMinutes = 45;
-    const double maxEr = 0.28;
-    const double maxBand = 0.0055;
-    PositionItem? weakest;
-    double lowestScore = double.infinity;
-
-    for (final pos in currentPositions) {
-      if (!MarketTradingStatus.isAssetTradableNow(pos.symbol) ||
-          !pos.isTradableToday ||
-          pos.availableShares < 100)
-        continue;
-      if (pos.holdingMinutes < minHoldMinutes) continue;
-      final double minNetPnl = max(25.0, pos.totalCost * 0.0080);
-      if (pos.estimatedNetProfitLoss < minNetPnl) continue;
-      if (pos.isCurveRising || pos.curveVelocity > 0.0001) continue;
-
-      final double er = pos.curveEfficiencyRatio;
-      final double band = pos.costPrice > 0
-          ? (pos.highestPriceSinceBuy - pos.lowestPriceSinceBuy).abs() /
-                pos.costPrice
-          : 0.0;
-      if (er < maxEr || band < maxBand) {
-        final double stagnationMetric =
-            er * 100.0 + pos.curveVelocity * 10000.0;
-        if (stagnationMetric < lowestScore) {
-          lowestScore = stagnationMetric;
-          weakest = pos;
-        }
-      }
-    }
-    return weakest;
-  }
-
-  /// 去弱留强（T+0 弱势滞涨换仓）：当出现 86+ 分 S 级突破龙头且可用资金紧张时，
-  /// 将持有满 18 分钟、仍处于水下弱势阴跌 (-0.25% ~ -0.85%) 且动能向下的 T+0 仓位提前换出，
-  /// 避免小幅拖累演变为深亏止损并大幅提升复利周转率。
-  PositionItem? findWeakT0PositionForLeaderRotation({
-    required List<PositionItem> currentPositions,
-    required double topCandidateScore,
-  }) {
-    if (topCandidateScore < 86.0 || currentPositions.isEmpty) return null;
-    PositionItem? weakest;
-    double worstReturn = 0.0;
-
-    for (final pos in currentPositions) {
-      if (!pos.isT0 ||
-          !MarketTradingStatus.isAssetTradableNow(pos.symbol) ||
-          !pos.isTradableToday ||
-          pos.availableShares < 100) {
-        continue;
-      }
-      if (pos.holdingMinutes < 18) continue;
-      if (pos.isCurveRising || pos.curveVelocity > 0.0) continue;
-      if (pos.profitRatio <= -0.0025 && pos.profitRatio > -0.0085) {
-        if (weakest == null || pos.profitRatio < worstReturn) {
-          worstReturn = pos.profitRatio;
-          weakest = pos;
-        }
-      }
-    }
-    return weakest;
   }
 
   /// 计算持仓最优平仓手数：支持大仓位（>=4手）在一阶波峰分批止盈 50% 锁定现金利润，剩余 50% 零成本博弈大主升浪

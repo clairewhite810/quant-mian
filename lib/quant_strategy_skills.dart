@@ -847,18 +847,21 @@ class AutonomousReflectionEngine {
     );
 
     evolutionGeneration = max(evolutionGeneration, basePolicy.generation);
-    // 将在线 最大逆向/顺向波动 自省阈值与近期数据库归因阈值按 65%/35% 平滑融合，既在连亏期迅速收紧，又在连胜恢复期释放合理流动性
-    adaptiveMaxChaseChangePct =
-        (adaptiveMaxChaseChangePct * 0.65 + basePolicy.maxChaseChangePct * 0.35)
-            .clamp(2.20, 3.40);
-    adaptiveMaxEma5ExtensionRatio =
-        (adaptiveMaxEma5ExtensionRatio * 0.65 +
-                basePolicy.maxEmaExtensionRatio * 0.35)
-            .clamp(1.0100, 1.0165);
-    adaptiveMinKaufmanEfficiency =
-        (adaptiveMinKaufmanEfficiency * 0.65 +
-                basePolicy.minEfficiencyRatio * 0.35)
-            .clamp(0.42, 0.58);
+    // Do not tighten live entry thresholds on tiny sample sizes (< 30 closed trades).
+    if (basePolicy.totalClosedTrades >= 30) {
+      adaptiveMaxChaseChangePct =
+          (adaptiveMaxChaseChangePct * 0.65 +
+                  basePolicy.maxChaseChangePct * 0.35)
+              .clamp(2.20, 4.20);
+      adaptiveMaxEma5ExtensionRatio =
+          (adaptiveMaxEma5ExtensionRatio * 0.65 +
+                  basePolicy.maxEmaExtensionRatio * 0.35)
+              .clamp(1.0100, 1.0220);
+      adaptiveMinKaufmanEfficiency =
+          (adaptiveMinKaufmanEfficiency * 0.65 +
+                  basePolicy.minEfficiencyRatio * 0.35)
+              .clamp(0.42, 0.58);
+    }
 
     // 若尚未发生在线交易归因（_tradeHistory 为空），才用历史先验温和加权初始化；否则保留在线贝叶斯后验权重！
     if (_tradeHistory.isEmpty) {
