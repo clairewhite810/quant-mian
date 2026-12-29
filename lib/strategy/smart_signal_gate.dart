@@ -20,6 +20,7 @@ class SmartGateInput {
   final bool residualCashSweep;
   final bool allowPullbackEntry;
   final double? minMoveToCostRatio;
+  final double? expectedTargetRatio;
 
   const SmartGateInput({
     required this.quote,
@@ -38,6 +39,7 @@ class SmartGateInput {
     this.residualCashSweep = false,
     this.allowPullbackEntry = false,
     this.minMoveToCostRatio,
+    this.expectedTargetRatio,
   });
 }
 
@@ -134,10 +136,12 @@ class SmartSignalGate {
       );
     }
 
-    if (input.allowPullbackEntry && quote.ibsValue >= 0.82) {
+    if (input.allowPullbackEntry &&
+        quote.ibsValue >= 0.85 &&
+        quote.change >= 2.8) {
       return const SmartGateDecision(
         accepted: false,
-        rejection: '日内IBS>=82%属于情绪追高区，拒绝买顶',
+        rejection: '日内涨幅偏大且IBS>=85%属于情绪追高区，拒绝买顶',
         compositeConfidence: 0.0,
         badge: '防追高拦截',
       );
@@ -277,8 +281,10 @@ class SmartSignalGate {
         );
       }
       final double expectedMoveRatio = max(
-        (input.atr * 3.0) / input.entryFill,
-        quote.amplitude / 100.0,
+        max((input.atr * 3.0) / input.entryFill, quote.amplitude / 100.0),
+        (input.expectedTargetRatio != null && input.expectedTargetRatio!.isFinite)
+            ? input.expectedTargetRatio!
+            : 0.0,
       );
       final double reqMultiple = input.minMoveToCostRatio ?? 1.8;
       if (expectedMoveRatio < roundTripCostRatio * reqMultiple) {

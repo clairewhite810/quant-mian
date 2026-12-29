@@ -85,7 +85,9 @@ class MultiSleeveEngine {
         item.isJunkOrStStock ||
         item.isLimitUp ||
         item.isLimitDown ||
-        item.themeKey == 'THEME_CASH_BOND') {
+        item.themeKey == 'THEME_CASH_BOND' ||
+        item.region == MarketRegion.cnFutures ||
+        item.region == MarketRegion.cnOptions) {
       return 0.0;
     }
     final isEtf = MarketRules.isEtf(item.code);
@@ -157,6 +159,7 @@ class MultiSleeveEngine {
     List<MarketCandle> dailyCandles = const [],
     AdaptiveRsrsSnapshot macroRegime = AdaptiveRsrsSnapshot.fallbackRange,
     double referenceNotional = 4000.0,
+    double marketUpRatio = 0.50,
     DateTime? nowUtc,
   }) {
     final clock = (nowUtc ?? DateTime.now()).toUtc();
@@ -166,6 +169,8 @@ class MultiSleeveEngine {
     final bool isAShareT1 = !quote.isT0 && region == MarketRegion.aShare;
     final bool isHk = region == MarketRegion.hkShare;
     final bool isUs = region == MarketRegion.usShare;
+    final bool isCnDerivative =
+        region == MarketRegion.cnFutures || region == MarketRegion.cnOptions;
 
     final sleeveName = isAShareT0Etf
         ? 'A股T+0跨市ETF主升'
@@ -174,6 +179,18 @@ class MultiSleeveEngine {
             : (isHk
                 ? '港股T+0高确定性顺势'
                 : (isUs ? '美股T+0低波趋势' : '跨市实证策略')));
+
+    if (isCnDerivative) {
+      return MultiSleeveDecision(
+        accepted: false,
+        sleeveName: sleeveName,
+        isPullbackSetup: false,
+        empiricalScore: -99.0,
+        compositeScore0To100: 0.0,
+        rejection: '国内期货/期权合约暂不纳入股票ETF自动托管池',
+        summary: '衍生品隔离',
+      );
+    }
 
     if (quote.themeKey == 'THEME_CASH_BOND') {
       return MultiSleeveDecision(
@@ -263,8 +280,15 @@ class MultiSleeveEngine {
         ? (0.75 * primaryPred.blendedZScore + 0.25 * intradayPred.blendedZScore)
         : primaryPred.blendedZScore;
 
-    // 1. Universal euphoria & climax spike guard (Quantpedia IBS >= 0.82 skip).
-    if (ibs >= 0.82 || rsi14 >= 78.0 || ma5 > 0.045) {
+    // 1. Joint euphoria & climax spike guard: do not misclassify narrow-range
+    // flat/pullback morning bounces (RSI~45, MA5<=0%) as chase spikes.
+    final bool isEuphoriaIbs = ibs >= 0.85 &&
+        (features.roc1 >= 0.025 ||
+            quote.change >= 2.8 ||
+            ma5 >= 0.015 ||
+            rsi14 >= 68.0);
+    if (isEuphoriaIbs || rsi14 >= 78.0 || ma5 > 0.045) {
+      final ma5Sign = ma5 >= 0 ? '+' : '';
       return MultiSleeveDecision(
         accepted: false,
         sleeveName: sleeveName,
@@ -275,7 +299,7 @@ class MultiSleeveEngine {
         features: features,
         intradayStructure: intradayStruct,
         rejection:
-            '触发防追高护栏(IBS=${(ibs * 100).toStringAsFixed(0)}%, RSI14=${rsi14.toStringAsFixed(0)}, MA5乖离+${(ma5 * 100).toStringAsFixed(1)}%)',
+            '触发防追高护栏(IBS=${(ibs * 100).toStringAsFixed(0)}%, RSI14=${rsi14.toStringAsFixed(0)}, MA5乖离$ma5Sign${(ma5 * 100).toStringAsFixed(1)}%)',
         summary: '防追高拦截',
       );
     }
@@ -305,10 +329,19 @@ class MultiSleeveEngine {
       );
     }
 
-    // 3. Structural uptrend gate (SMA20 > SMA60 when daily history >= 40 bars).
-    // In `features`: (1 + ma60) / (1 + ma20) == SMA20 / SMA60!
+    // 3. Structural uptrend gate (SMA20 > SMA60) with an OOS-verified
+    // Reclaimed-MA20 recovery channel for zero-stamp-duty A-share T+0 ETFs.
     final sma20ToSma60 = (1.0 + ma60) / max(0.01, 1.0 + ma20);
-    if (hasDaily && dailyCandles.length >= 40 && sma20ToSma60 <= 1.002) {
+    final bool smaUptrend =
+        !hasDaily || dailyCandles.length < 40 || sma20ToSma60 > 1.002;
+    final bool isReboundEtf = isAShareT0Etf &&
+        !smaUptrend &&
+        ma20 > 0.0 &&
+        (roc20 > 0.0 ||
+            (marketUpRatio >= 0.55 &&
+                ma5 >= -0.004 &&
+                features.roc5 > -0.005));
+    if (!smaUptrend && !isReboundEtf) {
       return MultiSleeveDecision(
         accepted: false,
         sleeveName: sleeveName,
@@ -326,57 +359,95 @@ class MultiSleeveEngine {
 
     // 4. Sleeve-specific OOS-verified rules.
     double empScore = 0.0;
+    double sizeScale = 1.0;
     bool isPullback = ibs <= 0.50 ||
         features.rsi2 <= 30.0 ||
         features.alpha042VwapDiscount > 0.002 ||
         (intradayStruct?.isPullbackNearVwap ?? false);
 
     if (isAShareT0Etf) {
-      if (hasDaily && (ma60 <= 0.010 || ma20 <= -0.008 || roc20 <= 0.005)) {
-        return _reject(
-          sleeveName,
-          primaryPred,
-          features,
-          intradayStruct,
-          moveToCost,
-          'ETF中短期趋势偏弱(MA60=${(ma60 * 100).toStringAsFixed(1)}%, ROC20=${(roc20 * 100).toStringAsFixed(1)}%)',
-        );
+      if (isReboundEtf) {
+        if (hasDaily && (atrRatio > 0.028 || atrRatio < 0.0045)) {
+          return _reject(
+            sleeveName,
+            primaryPred,
+            features,
+            intradayStruct,
+            moveToCost,
+            'ETF修复通道波动率不在区间(ATR=${(atrRatio * 100).toStringAsFixed(2)}%)',
+          );
+        }
+        if (mlZ < 0.12) {
+          return _reject(
+            sleeveName,
+            primaryPred,
+            features,
+            intradayStruct,
+            moveToCost,
+            'ETF站上MA20修复实证得分偏低(Z=${mlZ.toStringAsFixed(2)}<0.12)',
+          );
+        }
+        sizeScale = 0.80;
+        isPullback = true;
+        final trendSharpe = max(roc20, features.roc5) / max(0.008, atrRatio);
+        final orbBonus = (intradayStruct?.isOrbValid ?? false) ? 0.30 : 0.0;
+        final vwapBonus =
+            (intradayStruct?.isPullbackNearVwap ?? false) ? 0.25 : 0.0;
+        empScore =
+            mlZ * 1.20 +
+            (trendSharpe * 0.35).clamp(0.0, 1.8) +
+            (ma20 * 12.0).clamp(0.0, 1.2) +
+            (0.55 - ibs) * 0.35 -
+            ((atrRatio - 0.015) * 25.0).clamp(0.0, 1.0) +
+            orbBonus +
+            vwapBonus;
+      } else {
+        if (hasDaily && (ma60 <= 0.004 || ma20 <= -0.010 || roc20 <= 0.005)) {
+          return _reject(
+            sleeveName,
+            primaryPred,
+            features,
+            intradayStruct,
+            moveToCost,
+            'ETF中短期趋势偏弱(MA60=${(ma60 * 100).toStringAsFixed(1)}%, ROC20=${(roc20 * 100).toStringAsFixed(1)}%)',
+          );
+        }
+        if (hasDaily && (atrRatio > 0.028 || atrRatio < 0.0040)) {
+          return _reject(
+            sleeveName,
+            primaryPred,
+            features,
+            intradayStruct,
+            moveToCost,
+            'ETF波动率不在黄金区间(ATR=${(atrRatio * 100).toStringAsFixed(2)}%)',
+          );
+        }
+        if (mlZ < 0.10) {
+          return _reject(
+            sleeveName,
+            primaryPred,
+            features,
+            intradayStruct,
+            moveToCost,
+            'LightGBM+Ridge实证得分偏低(Z=${mlZ.toStringAsFixed(2)}<0.10)',
+          );
+        }
+        final trendSharpe = roc20 / max(0.008, atrRatio);
+        final orbBonus = (intradayStruct?.isOrbValid ?? false) ? 0.35 : 0.0;
+        final noiseBonus =
+            (intradayStruct?.isAboveNoiseUpper ?? false) ? 0.25 : 0.0;
+        final vwapBonus =
+            (intradayStruct?.isPullbackNearVwap ?? false) ? 0.25 : 0.0;
+        empScore =
+            mlZ * 1.25 +
+            (trendSharpe * 0.40).clamp(0.0, 2.2) +
+            (ma60 * 9.0).clamp(0.0, 1.5) +
+            (0.48 - ibs) * 0.40 -
+            ((atrRatio - 0.014) * 28.0).clamp(0.0, 1.2) +
+            orbBonus +
+            noiseBonus +
+            vwapBonus;
       }
-      if (hasDaily && (atrRatio > 0.028 || atrRatio < 0.0040)) {
-        return _reject(
-          sleeveName,
-          primaryPred,
-          features,
-          intradayStruct,
-          moveToCost,
-          'ETF波动率不在黄金区间(ATR=${(atrRatio * 100).toStringAsFixed(2)}%)',
-        );
-      }
-      if (mlZ < 0.10) {
-        return _reject(
-          sleeveName,
-          primaryPred,
-          features,
-          intradayStruct,
-          moveToCost,
-          'LightGBM+Ridge实证得分偏低(Z=${mlZ.toStringAsFixed(2)}<0.10)',
-        );
-      }
-      final trendSharpe = roc20 / max(0.008, atrRatio);
-      final orbBonus = (intradayStruct?.isOrbValid ?? false) ? 0.35 : 0.0;
-      final noiseBonus =
-          (intradayStruct?.isAboveNoiseUpper ?? false) ? 0.25 : 0.0;
-      final vwapBonus =
-          (intradayStruct?.isPullbackNearVwap ?? false) ? 0.25 : 0.0;
-      empScore =
-          mlZ * 1.25 +
-          (trendSharpe * 0.40).clamp(0.0, 2.2) +
-          (ma60 * 9.0).clamp(0.0, 1.5) +
-          (0.48 - ibs) * 0.40 -
-          ((atrRatio - 0.012) * 35.0).clamp(0.0, 1.2) +
-          orbBonus +
-          noiseBonus +
-          vwapBonus;
     } else if (isAShareT1) {
       // Anti-hype low-vol smooth trend + tail pullback (eliminates -0.115 IC blow-offs).
       if (hasDaily && (ma60 <= 0.020 || ma20 <= -0.015 || roc20 <= 0.010)) {
@@ -472,7 +543,7 @@ class MultiSleeveEngine {
           (trendSharpe * 0.45).clamp(0.0, 2.0) +
           (0.50 - ibs) * 0.55 -
           ((atrRatio - 0.018) * 35.0).clamp(0.0, 1.2);
-    } else {
+    } else if (isUs) {
       // US T+0 low-vol structural trend leaders.
       if (hasDaily && (ma60 <= 0.020 || ma20 <= -0.005 || roc20 <= 0.015)) {
         return _reject(
@@ -511,16 +582,26 @@ class MultiSleeveEngine {
           (ma60 * 9.0).clamp(0.0, 1.6) +
           (0.50 - ibs) * 0.45 -
           ((atrRatio - 0.014) * 35.0).clamp(0.0, 1.2);
+    } else {
+      return _reject(
+        sleeveName,
+        primaryPred,
+        features,
+        intradayStruct,
+        moveToCost,
+        '未归类的跨市品种暂不参与全自动建仓',
+      );
     }
 
     // Volatility-targeted position ratio scaled by macro RSRS regime.
     final volMult = (0.015 / max(0.008, atrRatio)).clamp(0.70, 1.35);
-    final targetPos = (0.32 * volMult * macroRegime.maxExposureRatio)
-        .clamp(0.18, 0.55);
+    final targetPos = (0.32 * volMult * sizeScale * macroRegime.maxExposureRatio)
+        .clamp(0.16, 0.55);
     final composite100 = (55.0 + empScore * 12.0).clamp(50.0, 98.0);
 
     final tags = <String>[
       sleeveName,
+      if (isReboundEtf) '站上MA20修复',
       'ML=${primaryPred.score0To100.toStringAsFixed(0)}分',
       'IBS=${(ibs * 100).toStringAsFixed(0)}%',
       '费率覆盖${moveToCost.toStringAsFixed(1)}x',

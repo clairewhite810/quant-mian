@@ -2351,6 +2351,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             reason = entryBlock;
           } else if (t1SessionBlock != null) {
             reason = t1SessionBlock;
+          } else if (item.region == MarketRegion.cnFutures ||
+              item.region == MarketRegion.cnOptions) {
+            reason = '期货/期权暂不纳入股票ETF托管';
           } else if (!MarketTradingStatus.isAssetTradableNow(item.code, customUtcNow: scanTime)) {
             reason = '所属市场休市';
           } else if (!item.isValidPrice ||
@@ -2547,6 +2550,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             dailyCandles: dailySeries,
             macroRegime: _macroRsrsRegime,
             referenceNotional: min(_accountInfo.availableCash, _accountInfo.totalEquity * 0.45),
+            marketUpRatio: marketUpRatio,
             nowUtc: DateTime.now().toUtc(),
           );
           if (!sleeveDecision.accepted) {
@@ -2687,6 +2691,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                   _accountInfo.availableCash > targetCashFloor,
               allowPullbackEntry: sleeveDecision.isPullbackSetup,
               minMoveToCostRatio: s.region == MarketRegion.hkShare ? 2.8 : 2.5,
+              expectedTargetRatio: plan.maxEntryPrice > 0
+                  ? (plan.targetDistance / plan.maxEntryPrice)
+                  : null,
             ),
           );
           if (!gate.accepted) {
@@ -9363,7 +9370,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                               "· 防买顶最高追涨上限: ≤ +${_evolvedPolicy.maxChaseChangePct.toStringAsFixed(2)}% (EMA5最大乖离 +${((_evolvedPolicy.maxEmaExtensionRatio - 1.0) * 100).toStringAsFixed(2)}%)\n"
                               "· 防往复震荡最低效率比 (ER): ≥ ${(_evolvedPolicy.minEfficiencyRatio * 100).toStringAsFixed(0)}% (日内抗跌强度 ≥ ${(_evolvedPolicy.minIntradayStrength * 100).toStringAsFixed(0)}%)\n"
                               "· 最低入场 Alpha 门槛: ≥ ${_evolvedPolicy.minEntryAlphaScore.toStringAsFixed(0)} 分\n"
-                              "· 资金调度：允许持仓过夜，收盘前20分钟暂停新开仓。T+1 ${IntradayPolicy.t1LimitsLabel}。\n"
+                              "· 资金调度：${RiskSwitchStore.instance.current.enableHighCapitalUtilization ? '白天优先T+0调动资金，14:25-14:57尾盘精选T+1（合计≤85%、单票≤30%、最多12只），收盘前5分钟暂停T+0新开仓。' : '允许持仓过夜，收盘前20分钟暂停新开仓。T+1 ${IntradayPolicy.t1LimitsLabel}。'}\n"
                               "· 选股质量强化(零黑名单): 严滤<¥5港股仙股与83/87/43无量股 | 缠论三K+Jev强类型提权1.45x",
                               style: const TextStyle(
                                 fontSize: 12,

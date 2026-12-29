@@ -130,7 +130,8 @@ void main() {
       expect(TrainedGbdtModels.verifiedUnifiedOosProfitFactor, greaterThan(1.15));
       expect(TrainedGbdtModels.verifiedCnHkOosReturnPct, greaterThan(0.0));
       expect(TrainedGbdtModels.verifiedCnHkOosProfitFactor, greaterThan(1.15));
-      expect(TrainedGbdtModels.crossAssetT0.oosRankIc, greaterThan(0.10));
+      expect(TrainedGbdtModels.crossAssetT0.oosRankIc, greaterThan(0.15));
+      expect(TrainedGbdtModels.crossAssetT0.trees.length, greaterThanOrEqualTo(12));
 
       final bars = _makeDailyTrend(
         symbol: '513100',
@@ -446,6 +447,267 @@ void main() {
       expect(policy.quarantinedSymbols, isEmpty);
       expect(policy.blacklistedSymbols, isEmpty);
       expect(policy.maxChaseChangePct, closeTo(3.60, 1e-6));
+    });
+
+    test('morning narrow-range ETF bounce (high IBS, flat/low change) is not misblocked as euphoria', () {
+      final bars = _makeDailyTrend(
+        symbol: '513500',
+        count: 80,
+        startPrice: 1.50,
+        dailyStep: 0.003,
+      );
+      final lastClose = bars.last.close;
+      final now = _bj('2026-12-29T10:45:00');
+      final narrowBounceQuote = MarketStockItem(
+        code: '513500',
+        name: '标普500ETF',
+        price: lastClose * 1.003,
+        change: 0.30,
+        changeAmount: lastClose * 0.003,
+        volume: 600000,
+        volRatio: 1.2,
+        high: lastClose * 1.0032,
+        low: lastClose * 0.999,
+        open: lastClose * 1.000,
+        prevClose: lastClose,
+        board: 'ETF基金',
+        trend: '实时',
+        region: MarketRegion.aShare,
+        timestamp: now,
+        bidPrices: [lastClose * 1.002],
+        bidVolumes: const [1000],
+        askPrices: [lastClose * 1.003],
+        askVolumes: const [1000],
+      );
+      expect(narrowBounceQuote.ibsValue, greaterThan(0.90));
+
+      final decision = MultiSleeveEngine.evaluateCandidate(
+        quote: narrowBounceQuote,
+        candles5m: const [],
+        candles15m: const [],
+        dailyCandles: bars,
+        marketUpRatio: 0.65,
+        nowUtc: now,
+      );
+      expect(decision.rejection ?? '', isNot(contains('防追高')));
+
+      final bars5m = _make5mBars(
+        symbol: '513500',
+        nowUtc: now,
+        basePrice: lastClose * 0.999,
+        step: 0.0002,
+      );
+      final plan = EntryPlanner.evaluate(
+        quote: narrowBounceQuote,
+        candles: bars5m,
+        dailyCandles: bars,
+        equity: 10000,
+        cash: 10000,
+        marketValue: 0,
+        exposureLimit: 1.0,
+        useBreakoutRetest: false,
+        riskSwitches: const RiskSwitchConfig(enableHighCapitalUtilization: true),
+        allowPullbackEntry: true,
+        now: now,
+      );
+      expect(plan.accepted, isTrue, reason: plan.rejection);
+
+      final gate = SmartSignalGate.evaluate(
+        SmartGateInput(
+          quote: narrowBounceQuote,
+          candles5m: bars5m,
+          atr: plan.atr,
+          shares: plan.shares,
+          entryFill: plan.maxEntryPrice,
+          totalRoundTripCosts: 8.0,
+          candidateAlphaScore: 72.0,
+          marketUpRatio: 0.65,
+          allowPullbackEntry: true,
+          minMoveToCostRatio: 2.5,
+          expectedTargetRatio: plan.targetDistance / plan.maxEntryPrice,
+        ),
+      );
+      expect(gate.accepted, isTrue, reason: gate.rejection);
+    });
+
+    test('cnFutures and cnOptions are isolated and never fall into US strategy branch', () {
+      final bars = _makeDailyTrend(
+        symbol: '10013168',
+        count: 80,
+        startPrice: 0.05,
+        dailyStep: 0.0005,
+      );
+      final now = _bj('2026-12-29T10:30:00');
+      final optQuote = MarketStockItem(
+        code: '10013168',
+        name: '50ETF沽1月2600',
+        price: 0.09,
+        change: 1.2,
+        changeAmount: 0.001,
+        volume: 20000,
+        volRatio: 1.1,
+        high: 0.095,
+        low: 0.088,
+        open: 0.089,
+        prevClose: 0.089,
+        board: '期权',
+        trend: '实时',
+        region: MarketRegion.cnOptions,
+        timestamp: now,
+      );
+
+      expect(
+        MultiSleeveEngine.scoreQuoteForPreScreen(
+          optQuote,
+          isIntradayT0Prime: true,
+          isLateDayT1Window: false,
+        ),
+        0.0,
+      );
+      final decision = MultiSleeveEngine.evaluateCandidate(
+        quote: optQuote,
+        candles5m: const [],
+        candles15m: const [],
+        dailyCandles: bars,
+        nowUtc: now,
+      );
+      expect(decision.accepted, isFalse);
+      expect(decision.rejection, contains('期货/期权'));
+      expect(decision.rejection, isNot(contains('美股')));
+    });
+
+    test('T+0 ETF EntryPlanner aligns daily swing target against wideBoardBreathing stop floor', () {
+      final now = _bj('2026-11-10T10:30:00');
+      // Very calm 5m bars (~0.18% 5m ATR) whose 4.5x intraday target (~0.81%)
+      // previously deadlocked against the 0.85% ETF wideBoardBreathing stop floor.
+      final calm5m = List<MarketCandle>.generate(26, (i) {
+        final closeTime = now.subtract(Duration(minutes: (25 - i) * 5 + 1));
+        final open = 2.00 + i * 0.0004;
+        final close = open + 0.0003;
+        return MarketCandle(
+          symbol: '513500',
+          market: MarketRegion.aShare,
+          openTime: closeTime.subtract(const Duration(minutes: 5)),
+          closeTime: closeTime,
+          open: open,
+          high: close + 0.0016,
+          low: open - 0.0016,
+          close: close,
+          volume: 90000.0,
+          source: DataSourceKind.live,
+          adjustment: AdjustmentMode.none,
+          isComplete: true,
+        );
+      });
+      // Realistic daily bars (~1.8% daily ATR).
+      final daily = _makeDailyTrend(
+        symbol: '513500',
+        count: 45,
+        startPrice: 1.85,
+        dailyStep: 0.0036,
+        lastLowDropRatio: 0.009,
+        lastHighJumpRatio: 0.011,
+      );
+      final px = calm5m.last.close;
+      final quote = MarketStockItem(
+        code: '513500',
+        name: '标普500ETF',
+        price: px,
+        change: 0.45,
+        changeAmount: 0.009,
+        volume: 800000,
+        volRatio: 1.1,
+        high: px + 0.004,
+        low: px - 0.005,
+        open: px - 0.002,
+        prevClose: px - 0.009,
+        board: 'ETF基金',
+        trend: '实时',
+        region: MarketRegion.aShare,
+        timestamp: now,
+        bidPrices: [px - 0.001],
+        bidVolumes: const [1000],
+        askPrices: [px],
+        askVolumes: const [1000],
+      );
+
+      final plan = EntryPlanner.evaluate(
+        quote: quote,
+        candles: calm5m,
+        dailyCandles: daily,
+        equity: 10000,
+        cash: 10000,
+        marketValue: 0,
+        exposureLimit: 1.0,
+        useBreakoutRetest: false,
+        riskSwitches: const RiskSwitchConfig(enableHighCapitalUtilization: true),
+        allowPullbackEntry: true,
+        now: now,
+      );
+      expect(plan.accepted, isTrue, reason: plan.rejection);
+      expect(plan.targetDistance / px, greaterThan(0.022));
+    });
+
+    test('Reclaimed-MA20 recovery channel allows strong A-share T+0 ETF while SMA20<=SMA60', () {
+      // Build 70 bars: initial higher level then pullback, followed by clean recovery above MA20.
+      final end = DateTime.utc(2026, 12, 28, 7, 0);
+      final recoveryBars = <MarketCandle>[];
+      for (int i = 0; i < 70; i++) {
+        final ct = end.subtract(Duration(days: 69 - i));
+        final double mid;
+        if (i < 35) {
+          mid = 2.25 - i * 0.002;
+        } else if (i < 55) {
+          mid = 2.18 - (i - 35) * 0.010;
+        } else {
+          mid = 1.98 + (i - 55) * 0.007;
+        }
+        recoveryBars.add(
+          MarketCandle(
+            symbol: '513500',
+            market: MarketRegion.aShare,
+            openTime: ct.subtract(const Duration(hours: 5)),
+            closeTime: ct,
+            open: mid * 0.997,
+            high: mid * 1.007,
+            low: mid * 0.992,
+            close: mid,
+            volume: 600000.0,
+            source: DataSourceKind.live,
+            adjustment: AdjustmentMode.forward,
+            isComplete: true,
+          ),
+        );
+      }
+      final lastPx = recoveryBars.last.close;
+      final now = _bj('2026-12-29T10:30:00');
+      final quote = MarketStockItem(
+        code: '513500',
+        name: '标普500ETF',
+        price: lastPx * 1.005,
+        change: 0.50,
+        changeAmount: lastPx * 0.005,
+        volume: 500000,
+        volRatio: 1.25,
+        high: lastPx * 1.006,
+        low: lastPx * 0.999,
+        open: lastPx * 1.000,
+        prevClose: lastPx,
+        board: 'ETF基金',
+        trend: '实时',
+        region: MarketRegion.aShare,
+        timestamp: now,
+      );
+      final decision = MultiSleeveEngine.evaluateCandidate(
+        quote: quote,
+        candles5m: const [],
+        candles15m: const [],
+        dailyCandles: recoveryBars,
+        marketUpRatio: 0.65,
+        nowUtc: now,
+      );
+      // Must bypass the lagging SMA20<=SMA60 block cleanly via Reclaimed-MA20 recovery!
+      expect(decision.rejection ?? '', isNot(contains('SMA20≤SMA60')));
     });
   });
 }

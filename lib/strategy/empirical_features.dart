@@ -195,6 +195,36 @@ class EmpiricalFeatureExtractor {
       final openPx = liveQuote.open > 0 ? liveQuote.open : liveQuote.price;
       final highPx = max(liveQuote.high > 0 ? liveQuote.high : liveQuote.price, liveQuote.price);
       final lowPx = min(liveQuote.low > 0 ? liveQuote.low : liveQuote.price, liveQuote.price);
+      // Project partial-session volume to a full-day equivalent so morning scans
+      // do not artificially collapse f18_vma_ratio before afternoon volume arrives.
+      final historyEnd = sameDay ? valid.length - 1 : valid.length;
+      double avgHistVol = 0.0;
+      if (historyEnd > 0) {
+        final start = max(0, historyEnd - 5);
+        for (int i = start; i < historyEnd; i++) {
+          avgHistVol += max(0.0, valid[i].volume);
+        }
+        avgHistVol /= (historyEnd - start);
+      }
+      double projectedVol = max(1.0, liveQuote.volume);
+      if (avgHistVol > 0 && liveQuote.volRatio > 0) {
+        projectedVol = max(
+          projectedVol,
+          avgHistVol * liveQuote.volRatio.clamp(0.45, 4.0),
+        );
+      } else if (liveQuote.region == MarketRegion.aShare ||
+          liveQuote.region == MarketRegion.hkShare) {
+        final sessionMins = qDay.hour * 60 + qDay.minute;
+        final double elapsedFrac;
+        if (sessionMins >= 9 * 60 + 30 && sessionMins <= 11 * 60 + 30) {
+          elapsedFrac = ((sessionMins - (9 * 60 + 30)) / 240.0).clamp(0.15, 0.50);
+        } else if (sessionMins >= 13 * 60 && sessionMins < 15 * 60) {
+          elapsedFrac = ((120 + (sessionMins - 13 * 60)) / 240.0).clamp(0.50, 1.0);
+        } else {
+          elapsedFrac = 1.0;
+        }
+        projectedVol = max(projectedVol, liveQuote.volume / elapsedFrac);
+      }
       final liveBar = MarketCandle(
         symbol: liveQuote.code,
         market: liveQuote.region,
@@ -204,7 +234,7 @@ class EmpiricalFeatureExtractor {
         high: highPx,
         low: lowPx,
         close: liveQuote.price,
-        volume: max(1.0, liveQuote.volume),
+        volume: projectedVol,
         source: liveQuote.source,
         adjustment: valid.last.adjustment,
         isComplete: true,

@@ -227,8 +227,10 @@ class EntryPlanner {
               quote.price < slow ||
               bars.last.close < bars[bars.length - 2].low))
         return const EntryPlan(rejection: '短周期趋势未确认或结构破位');
-      if (allowPullbackEntry && quote.ibsValue >= 0.82)
-        return const EntryPlan(rejection: '日内处于高位追涨区间(IBS>=82%)，拒绝买顶');
+      if (allowPullbackEntry &&
+          quote.ibsValue >= 0.85 &&
+          quote.change >= 2.8)
+        return const EntryPlan(rejection: '日内放量冲高至高位追涨区间(IBS>=85%)，拒绝买顶');
       if (quote.change > policy.maxChaseChangePct ||
           quote.price > average * policy.maxEmaExtensionRatio)
         return const EntryPlan(rejection: '涨幅或均线乖离超过入场上限');
@@ -278,14 +280,43 @@ class EntryPlanner {
           now: clock,
         ).minutesToClose;
     final dailyTarget = t1 && useNextSessionTarget;
-    // A new T+1 position first becomes sellable in the next session.
-    final targetAtr = dailyTarget
+    // Align T+0 swing target horizon with wideBoardBreathing stop when real daily
+    // history is available, preventing 5m ATR targets from colliding with 0.85%+ stop floors.
+    double targetAtr = dailyTarget
         ? MarketCandle.calculateAtr(targetBars, period: 14)
         : atr;
-    final rawTarget = dailyTarget
+    double rawTarget = dailyTarget
         ? min(targetAtr * sqrt(1 + max(0, minutes) / 240),
             quote.price * MarketRules.priceLimitRatio(quote.code))
         : min(atr * 4.5, atr * sqrt(max(1, minutes / 5)));
+    if (!dailyTarget &&
+        riskSwitches.enableHighCapitalUtilization &&
+        dailyCandles.length >= 15) {
+      final validDaily = dailyCandles
+          .where(
+            (c) =>
+                c.isValid &&
+                c.isComplete &&
+                c.symbol == quote.code &&
+                c.market == quote.region,
+          )
+          .toList()
+        ..sort((a, b) => a.closeTime.compareTo(b.closeTime));
+      if (validDaily.length >= 15) {
+        final dailyAtr = MarketCandle.calculateAtr(validDaily, period: 14);
+        if (dailyAtr.isFinite && dailyAtr > 0) {
+          final maxCap = quote.region == MarketRegion.aShare
+              ? quote.price * MarketRules.priceLimitRatio(quote.code)
+              : quote.price * 0.08;
+          final swingTarget = min(dailyAtr * 2.0, maxCap);
+          if (swingTarget > rawTarget) {
+            rawTarget = swingTarget;
+            targetAtr = dailyAtr;
+            targetBars = validDaily;
+          }
+        }
+      }
+    }
     // Keep the objective anchored to the signal. A higher offer consumes
     // potential profit and cannot move the target upwards.
     var targetQuote = quote.price + rawTarget;
