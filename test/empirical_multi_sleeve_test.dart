@@ -507,12 +507,26 @@ void main() {
       );
       expect(decision.rejection ?? '', isNot(contains('防追高')));
 
-      final bars5m = _make5mBars(
-        symbol: '513500',
-        nowUtc: now,
-        basePrice: lastClose * 0.999,
-        step: 0.0002,
-      );
+      final bars5m = List<MarketCandle>.generate(26, (i) {
+        final closeTime = now.subtract(Duration(minutes: (25 - i) * 5 + 1));
+        final wave = (i % 2 == 0) ? 0.0012 : -0.0010;
+        final open = lastClose * 1.000 + i * 0.0001 + wave;
+        final close = open + (i % 2 == 0 ? 0.0006 : -0.0004);
+        return MarketCandle(
+          symbol: '513500',
+          market: MarketRegion.aShare,
+          openTime: closeTime.subtract(const Duration(minutes: 5)),
+          closeTime: closeTime,
+          open: open,
+          high: (open > close ? open : close) + 0.0025,
+          low: (open < close ? open : close) - 0.0025,
+          close: close,
+          volume: 80000.0 + i * 500.0,
+          source: DataSourceKind.live,
+          adjustment: AdjustmentMode.none,
+          isComplete: true,
+        );
+      });
       final plan = EntryPlanner.evaluate(
         quote: narrowBounceQuote,
         candles: bars5m,
