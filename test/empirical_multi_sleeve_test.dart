@@ -450,12 +450,28 @@ void main() {
     });
 
     test('morning narrow-range ETF bounce (high IBS, flat/low change) is not misblocked as euphoria', () {
-      final bars = _makeDailyTrend(
-        symbol: '513500',
-        count: 80,
-        startPrice: 1.50,
-        dailyStep: 0.003,
-      );
+      // Build realistic oscillating daily history (RSI14 ~ 50-58, matching live ETFs)
+      // instead of 80 straight monotonically rising bars (RSI14 = 95).
+      final baseEnd = DateTime.utc(2026, 12, 28, 7, 0);
+      final bars = List<MarketCandle>.generate(80, (i) {
+        final closeTime = baseEnd.subtract(Duration(days: 79 - i));
+        final wave = (i % 4 == 0 || i % 4 == 1) ? 0.008 : -0.007;
+        final mid = 1.55 + i * 0.0012 + wave;
+        return MarketCandle(
+          symbol: '513500',
+          market: MarketRegion.aShare,
+          openTime: closeTime.subtract(const Duration(hours: 5)),
+          closeTime: closeTime,
+          open: mid * 0.998,
+          high: mid * 1.009,
+          low: mid * 0.991,
+          close: mid,
+          volume: 550000.0,
+          source: DataSourceKind.live,
+          adjustment: AdjustmentMode.forward,
+          isComplete: true,
+        );
+      });
       final lastClose = bars.last.close;
       final now = _bj('2026-12-29T10:45:00');
       final narrowBounceQuote = MarketStockItem(
