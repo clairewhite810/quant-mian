@@ -109,20 +109,27 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
   LiveApiBrokerConfig _config;
   final http.Client _client;
   final DateTime Function() _clock;
+  final Duration _pollInterval;
   final List<PositionItem> _memoryPositions = [];
   AccountInfo? _lastAccount;
   bool _circuitBreakerActive = false;
+  String _gatewayMode = 'unknown';
+  bool _isGatewayRealBroker = false;
 
   LiveApiBrokerAdapter({
     LiveApiBrokerConfig? config,
     http.Client? client,
     DateTime Function()? clock,
+    Duration pollInterval = const Duration(seconds: 1),
   })  : _config = config ?? const LiveApiBrokerConfig(),
         _client = client ?? http.Client(),
-        _clock = clock ?? DateTime.now;
+        _clock = clock ?? DateTime.now,
+        _pollInterval = pollInterval;
 
   LiveApiBrokerConfig get config => _config;
   List<PositionItem> get cachedPositions => List.unmodifiable(_memoryPositions);
+  String get gatewayMode => _gatewayMode;
+  bool get isGatewayRealBroker => _isGatewayRealBroker;
 
   void updateConfig(LiveApiBrokerConfig next) {
     _config = next;
@@ -237,26 +244,120 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
         );
       }
       final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
-      final status = _parseStatus(data['status']?.toString());
-      final ok = status == OrderStatus.filled ||
-          status == OrderStatus.submitted ||
-          status == OrderStatus.partiallyFilled;
-      return OrderResult(
-        success: ok,
-        clientOrderId:
-            data['client_order_id']?.toString() ?? order.clientOrderId,
-        status: status,
-        message: data['message']?.toString() ?? status.name,
-        executedPrice: (data['executed_price'] as num?)?.toDouble() ?? 0.0,
-        executedShares: (data['executed_shares'] as num?)?.toInt() ?? 0,
-        fee: (data['fee'] as num?)?.toDouble() ?? 0.0,
-      );
+      final orderId = data['order_id']?.toString() ?? '';
+      var result = _resultFromOrderPayload(data, order.clientOrderId);
+      if ((result.status == OrderStatus.submitted ||
+              result.status == OrderStatus.pending) &&
+          orderId.isNotEmpty) {
+        result = await _awaitFillOrAutoCancel(
+          orderId: orderId,
+          clientOrderId: result.clientOrderId,
+          initial: result,
+        );
+      }
+      return result;
     } catch (error) {
       return OrderResult(
         success: false,
         clientOrderId: order.clientOrderId,
         status: OrderStatus.rejected,
         message: '实盘委托请求异常: $error',
+        executedPrice: 0,
+        executedShares: 0,
+        fee: 0,
+      );
+    }
+  }
+
+  OrderResult _resultFromOrderPayload(
+    Map<String, dynamic> data,
+    String fallbackClientOrderId,
+  ) {
+    final status = _parseStatus(data['status']?.toString());
+    final executedPrice = (data['executed_price'] as num?)?.toDouble() ?? 0.0;
+    final executedShares = (data['executed_shares'] as num?)?.toInt() ?? 0;
+    final fee = (data['fee'] as num?)?.toDouble() ?? 0.0;
+    final filledOk = (status == OrderStatus.filled ||
+            status == OrderStatus.partiallyFilled) &&
+        executedShares > 0 &&
+        executedPrice > 0;
+    return OrderResult(
+      success: filledOk,
+      clientOrderId:
+          data['client_order_id']?.toString() ?? fallbackClientOrderId,
+      status: status,
+      message: data['message']?.toString() ?? status.name,
+      executedPrice: executedPrice,
+      executedShares: executedShares,
+      fee: fee,
+    );
+  }
+
+  Future<OrderResult> queryOrder(
+    String orderId, {
+    String fallbackClientOrderId = '',
+  }) async {
+    final path = '/v1/broker/orders/${Uri.encodeComponent(orderId)}';
+    final response = await _client
+        .get(_uri(path), headers: _signedHeaders('GET', path))
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError('查询实盘委托状态失败(${response.statusCode})');
+    }
+    final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    return _resultFromOrderPayload(data, fallbackClientOrderId);
+  }
+
+  Future<OrderResult> _awaitFillOrAutoCancel({
+    required String orderId,
+    required String clientOrderId,
+    required OrderResult initial,
+  }) async {
+    final timeoutSecs = _config.autoCancelTimeoutSeconds > 0
+        ? _config.autoCancelTimeoutSeconds
+        : 15;
+    final maxPolls =
+        (_pollInterval.inMilliseconds > 0
+                ? (timeoutSecs * 1000) ~/ _pollInterval.inMilliseconds
+                : 15)
+            .clamp(1, 30);
+    var latest = initial;
+    for (int i = 0; i < maxPolls; i++) {
+      if (_pollInterval > Duration.zero) {
+        await Future<void>.delayed(_pollInterval);
+      }
+      try {
+        latest = await queryOrder(
+          orderId,
+          fallbackClientOrderId: clientOrderId,
+        );
+      } catch (_) {
+        continue;
+      }
+      if (latest.status == OrderStatus.filled ||
+          latest.status == OrderStatus.partiallyFilled ||
+          latest.status == OrderStatus.cancelled ||
+          latest.status == OrderStatus.rejected) {
+        return latest;
+      }
+    }
+    try {
+      await cancelOrder(orderId);
+      return OrderResult(
+        success: false,
+        clientOrderId: clientOrderId,
+        status: OrderStatus.cancelled,
+        message: '委托超时未成交（${timeoutSecs}秒），已自动撤单',
+        executedPrice: 0,
+        executedShares: 0,
+        fee: 0,
+      );
+    } catch (error) {
+      return OrderResult(
+        success: false,
+        clientOrderId: clientOrderId,
+        status: OrderStatus.submitted,
+        message: '委托挂单超时且自动撤单异常，请人工核对券商端: $error',
         executedPrice: 0,
         executedShares: 0,
         fee: 0,
@@ -274,8 +375,15 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
       throw StateError('查询实盘持仓失败(${response.statusCode})');
     }
     final decoded = jsonDecode(response.body);
-    final list = decoded is List ? decoded : const [];
+    final list = decoded is List
+        ? decoded
+        : (decoded is Map && decoded['positions'] is List
+              ? decoded['positions'] as List
+              : const []);
     final now = _clock();
+    final previousBySymbol = {
+      for (final p in _memoryPositions) p.symbol.toUpperCase(): p,
+    };
     final positions = <PositionItem>[];
     for (final item in list) {
       if (item is! Map) continue;
@@ -293,6 +401,35 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
           ? map['name'].toString()
           : symbol;
       final side = map['side']?.toString() ?? 'long';
+      final prev = previousBySymbol[symbol.toUpperCase()];
+      final parsedBuyTime = DateTime.tryParse(
+        map['buy_time']?.toString() ?? map['open_time']?.toString() ?? '',
+      );
+      final DateTime preservedBuyTime;
+      if (parsedBuyTime != null) {
+        preservedBuyTime = parsedBuyTime.toUtc();
+      } else if (prev != null) {
+        preservedBuyTime = prev.buyTime;
+      } else if (availableShares >= shares && !MarketRules.isTPlusZero(symbol)) {
+        // Broker reports T+1 shares already sellable today -> bought on prior session.
+        preservedBuyTime = now.toUtc().subtract(const Duration(days: 1));
+      } else {
+        preservedBuyTime = now.toUtc();
+      }
+      final prevHigh = prev?.highestPriceSinceBuy ?? currentPrice;
+      final prevLow = prev?.lowestPriceSinceBuy ?? currentPrice;
+      final remoteHigh = (map['highest_price'] as num?)?.toDouble();
+      final highest = [
+        currentPrice,
+        prevHigh,
+        if (remoteHigh != null && remoteHigh > 0) remoteHigh,
+      ].reduce((a, b) => a > b ? a : b);
+      final lowest = currentPrice < prevLow ? currentPrice : prevLow;
+      final history = List<double>.from(prev?.priceHistory ?? const []);
+      if (currentPrice > 0 && (history.isEmpty || history.last != currentPrice)) {
+        history.add(currentPrice);
+        if (history.length > 40) history.removeRange(0, history.length - 40);
+      }
       positions.add(
         PositionItem(
           symbol: symbol,
@@ -301,7 +438,11 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
           currentPrice: currentPrice,
           amount: hands,
           reservedHands: reservedHands,
-          buyTime: now,
+          buyTime: preservedBuyTime,
+          atr: prev?.atr ?? 0.0,
+          highestPriceSinceBuy: highest,
+          lowestPriceSinceBuy: lowest,
+          priceHistory: history,
           slotType: side == 'short' ? '实盘空头仓' : '实盘直连仓',
         ),
       );
@@ -320,6 +461,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
       throw StateError('查询实盘账户失败(${response.statusCode})');
     }
     final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    _gatewayMode = data['gateway_mode']?.toString() ?? 'unknown';
+    _isGatewayRealBroker = data['is_live_broker'] == true;
     final initialCapital = (data['initial_capital'] as num?)?.toDouble() ?? 0.0;
     final availableCash = (data['available_cash'] as num?)?.toDouble() ?? 0.0;
     final marketValue = (data['market_value'] as num?)?.toDouble() ?? 0.0;
@@ -409,6 +552,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     final positions = await queryPositions();
     return {
       'channel': _config.channelLabel,
+      'gatewayMode': _gatewayMode,
+      'isLiveBroker': _isGatewayRealBroker,
       'reconciledAt': _clock().toUtc().toIso8601String(),
       'totalEquity': account.totalEquity,
       'availableCash': account.availableCash,

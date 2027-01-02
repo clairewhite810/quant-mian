@@ -865,8 +865,10 @@ class _AccountPageState extends State<AccountPage> with WidgetsBindingObserver {
                                       (rec['totalEquity'] as num?)?.toDouble() ??
                                           0.0;
                                   final cnt = rec['positionCount'] ?? 0;
+                                  final isReal = rec['isLiveBroker'] == true;
+                                  final modeTag = isReal ? '实盘券商' : '模拟网关';
                                   gatewayStatus =
-                                      '对账完成：总权益 ¥${eq.toStringAsFixed(2)} · 持仓 $cnt 项';
+                                      '对账完成($modeTag)：总权益 ¥${eq.toStringAsFixed(2)} · 持仓 $cnt 项';
                                 }),
                         child: const Text('实时持仓资金对账'),
                       ),

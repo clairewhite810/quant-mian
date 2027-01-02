@@ -99,6 +99,61 @@ class ExitPolicy {
         broken(fifteen, const Duration(minutes: 15));
   }
 
+  /// Structural daily trend-break exit aligned with walk-forward OOS verification:
+  /// exits overnight holdings that close below daily SMA20*0.988 (ETFs) or
+  /// SMA50*0.985 (equities) for 3 consecutive completed daily sessions without rising.
+  static bool confirmedDailyTrendBreak(
+    PositionItem pos,
+    List<MarketCandle> dailyCandles,
+    DateTime nowUtc, {
+    int consecutiveDays = 3,
+  }) {
+    if (pos.costPrice <= 0 || pos.isCurveRising) return false;
+    final bjNow = nowUtc.toUtc().add(const Duration(hours: 8));
+    final bjBuy = pos.buyTime.toUtc().add(const Duration(hours: 8));
+    final isOvernight = DateTime(
+      bjNow.year,
+      bjNow.month,
+      bjNow.day,
+    ).isAfter(DateTime(bjBuy.year, bjBuy.month, bjBuy.day));
+    if (!isOvernight) return false;
+
+    final market = MarketRules.resolveRegion(pos.symbol);
+    final valid = dailyCandles
+        .where(
+          (c) =>
+              c.isValid &&
+              c.isComplete &&
+              c.symbol == pos.symbol &&
+              c.market == market &&
+              !c.closeTime.isAfter(nowUtc) &&
+              (c.source == DataSourceKind.live ||
+                  c.source == DataSourceKind.cache),
+        )
+        .toList()
+      ..sort((a, b) => a.closeTime.compareTo(b.closeTime));
+    final isEtf = MarketRules.isEtf(pos.symbol);
+    final period = isEtf ? 20 : 50;
+    final buffer = isEtf ? 0.988 : 0.985;
+    if (valid.length < period + consecutiveDays) return false;
+
+    for (int offset = 0; offset < consecutiveDays; offset++) {
+      final idx = valid.length - 1 - offset;
+      double sum = 0.0;
+      for (int i = idx - period + 1; i <= idx; i++) {
+        sum += valid[i].close;
+      }
+      final sma = sum / period;
+      if (valid[idx].close >= sma * buffer) return false;
+    }
+    double latestSum = 0.0;
+    for (int i = valid.length - period; i < valid.length; i++) {
+      latestSum += valid[i].close;
+    }
+    final latestSma = latestSum / period;
+    return pos.currentPrice < latestSma * buffer;
+  }
+
   static double effectiveHardStopPrice(
     PositionItem pos, {
     bool bigWaveRunner = false,
@@ -213,7 +268,12 @@ class ExitPolicy {
       if (peakGainRatio < armRatio) return hardStop;
       final netMoat = breakEven + pos.costPrice * 0.0060;
       if (peakGainRatio < trailRatio) return netMoat;
-      final atrUnit = pos.atr > 0 ? pos.atr : pos.costPrice * 0.012;
+      // Prevent tiny 5m-bar ATR (~0.2%) from choking big-wave chandelier trails.
+      final dailyScaleFloor =
+          pos.costPrice * (MarketRules.isEtf(pos.symbol) ? 0.011 : 0.012);
+      final atrUnit = pos.atr > 0
+          ? max(pos.atr, dailyScaleFloor)
+          : pos.costPrice * 0.012;
       final chandelier = pos.highestPriceSinceBuy - 2.2 * atrUnit;
       var stopFloor = max(netMoat, chandelier);
       if (peakGainRatio >= 0.12) {

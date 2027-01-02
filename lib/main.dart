@@ -202,6 +202,8 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
   String _autoPilotLastExitStatus = '';
   Future<void> _exitReports = Future<void>.value();
   final Map<String, DateTime> _stopLossCooldownMap = {};
+  final Map<String, DateTime> _themeExitCooldownMap = {};
+  final Set<String> _closedValuationSyncedSymbols = {};
   AdaptiveRsrsSnapshot _macroRsrsRegime = AdaptiveRsrsSnapshot.fallbackRange;
   DateTime _lastMacroRsrsRefresh = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -729,9 +731,14 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
 
   /// 独立校验并根除低于 10000 元账户（如 ¥9000、¥5000）的虚假 drawdown_halt 熔断状态（即使仅替换 main.dart 单文件亦 100% 生效）
   Future<void> _refreshAccountAndPositions({bool refreshReports = true}) async {
-    final rawAccount = await PaperTradingAdapter.instance.queryAccount();
+    final bool liveAuto = BrokerRouter.instance.isLiveAutoMode;
+    final rawAccount = liveAuto
+        ? await BrokerRouter.instance.queryAccount()
+        : await PaperTradingAdapter.instance.queryAccount();
     final account = rawAccount;
-    final posList = await PaperTradingAdapter.instance.queryPositions();
+    final posList = liveAuto
+        ? await BrokerRouter.instance.queryPositions()
+        : await PaperTradingAdapter.instance.queryPositions();
     final heldSymbols = posList.map((position) => position.symbol).toSet();
     for (final symbol in _missingHoldingQuotes.keys.toList()) {
       if (!heldSymbols.contains(symbol)) _clearHoldingQuoteGap(symbol);
@@ -881,6 +888,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
       position,
       quote: _freshPositionQuote(position, quote) ? quote : null,
       eventRisk: ExitPolicy.hasRecentIssuerEvent(position, _riskHeadlines, DateTime.now()),
+      riskSwitches: RiskSwitchStore.instance.current,
     );
   }
 
@@ -1168,18 +1176,77 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
     _isPositionSyncRunning = true;
     MonitorJournal.instance.holdingsClock = Stopwatch()..start();
     try {
-      final snapshot = await DatabaseHelper.instance.loadPositions();
+      final bool liveAuto = BrokerRouter.instance.isLiveAutoMode;
+      final snapshot = liveAuto
+          ? await BrokerRouter.instance.queryPositions()
+          : await DatabaseHelper.instance.loadPositions();
       final symbols = snapshot.map((p) => p.symbol).toSet();
       _holdingQuoteTimes.removeWhere((symbol, _) => !symbols.contains(symbol));
+      _closedValuationSyncedSymbols.removeWhere((s) => !symbols.contains(s));
       for (final symbol in _missingHoldingQuotes.keys.toList()) {
         if (!symbols.contains(symbol) ||
             !MarketTradingStatus.isAssetTradableNow(symbol)) {
           _clearHoldingQuoteGap(symbol);
         }
       }
-      final active = snapshot.where((p) => MarketTradingStatus.isAssetTradableNow(p.symbol));
-      if (active.isEmpty) return;
+      final active = snapshot
+          .where((p) => MarketTradingStatus.isAssetTradableNow(p.symbol))
+          .toList();
+      if (active.isEmpty) {
+        // Read-only closing reference valuation refresh once per symbol while
+        // closed so UI cards reflect the latest closing print without firing orders.
+        final needClosedSync = snapshot
+            .where((p) => !_closedValuationSyncedSymbols.contains(p.symbol))
+            .toList();
+        if (needClosedSync.isEmpty) return;
+        bool updatedClosed = false;
+        final updatedSnapshot = List<PositionItem>.from(snapshot);
+        for (int i = 0; i < updatedSnapshot.length; i++) {
+          final p = updatedSnapshot[i];
+          if (_closedValuationSyncedSymbols.contains(p.symbol)) continue;
+          _closedValuationSyncedSymbols.add(p.symbol);
+          final q = await MarketDataService.instance
+              .fetchSingleStockRealtimeQuote(p.symbol)
+              .timeout(const Duration(seconds: 4), onTimeout: () => null);
+          if (!mounted || q == null || !q.isValidPrice) continue;
+          if ((q.price - p.currentPrice).abs() < 1e-6) continue;
+          final history = List<double>.from(p.priceHistory);
+          if (history.isEmpty || history.last != q.price) history.add(q.price);
+          if (history.length > 40) history.removeRange(0, history.length - 40);
+          final marked = PositionItem(
+            symbol: p.symbol,
+            name: p.name,
+            costPrice: p.costPrice,
+            currentPrice: q.price,
+            amount: p.amount,
+            buyTime: p.buyTime,
+            slotType: p.slotType,
+            atr: p.atr,
+            reservedHands: p.reservedHands,
+            entryFeeRemaining: p.entryFeeRemaining,
+            priceHistory: history,
+            highestPriceSinceBuy: max(p.highestPriceSinceBuy, q.price),
+            lowestPriceSinceBuy: min(p.lowestPriceSinceBuy, q.price),
+          );
+          updatedSnapshot[i] = marked;
+          updatedClosed = true;
+          if (!liveAuto) {
+            await DatabaseHelper.instance.savePosition(marked);
+          }
+        }
+        if (updatedClosed) {
+          if (liveAuto) {
+            BrokerRouter.instance.syncPositionsMemory(updatedSnapshot);
+          }
+          await _refreshAccountAndPositions(refreshReports: false);
+        }
+        return;
+      }
+      _closedValuationSyncedSymbols.removeAll(active.map((p) => p.symbol));
       unawaited(_refreshRiskHeadlines());
+      final liveUpdatedMap = <String, PositionItem>{
+        for (final p in snapshot) p.symbol: p,
+      };
       await Future.wait(active.map((p) async {
         final market = MarketDataService.instance;
         final q = await market
@@ -1227,9 +1294,15 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             highestPriceSinceBuy: max(p.highestPriceSinceBuy, observedPeak),
             lowestPriceSinceBuy: min(p.lowestPriceSinceBuy, observedLow),
           );
+        liveUpdatedMap[p.symbol] = marked;
         _checkPositionExit(marked, q);
-        await DatabaseHelper.instance.savePosition(marked);
+        if (!liveAuto) {
+          await DatabaseHelper.instance.savePosition(marked);
+        }
       })).timeout(const Duration(seconds: 12), onTimeout: () => const []);
+      if (liveAuto) {
+        BrokerRouter.instance.syncPositionsMemory(liveUpdatedMap.values.toList());
+      }
       await _refreshAccountAndPositions(refreshReports: false);
     } catch (error) {
       if (mounted)
@@ -1754,8 +1827,15 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               order,
               observedQuote: observedQuote,
             );
-      if (res.success) {
-        _autoPilotLastExitStatus = '已平仓 ${pos.symbol} ${res.executedShares}股';
+      final bool hasRealFill =
+          res.success &&
+          res.executedShares > 0 &&
+          res.executedPrice > 0 &&
+          (res.status == OrderStatus.filled ||
+              res.status == OrderStatus.partiallyFilled);
+      if (hasRealFill) {
+        final int filledShares = res.executedShares;
+        _autoPilotLastExitStatus = '已平仓 ${pos.symbol} $filledShares股';
         final exitStatus = _autoPilotLastExitStatus;
         final double entryFeePortion = AutonomousQuantTradingOrchestrator
             .instance
@@ -1764,15 +1844,19 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               costPrice: pos.costPrice,
               totalSharesBeforeSell: pos.totalShares,
               remainingEntryFee: pos.estimatedEntryFee,
-              sellShares: sellShares,
+              sellShares: filledShares,
             );
         final double pnl =
-            (res.executedPrice - pos.costPrice) * sellShares -
+            (res.executedPrice - pos.costPrice) * filledShares -
             entryFeePortion -
             res.fee;
         if (pnl < -1.0) {
-          _stopLossCooldownMap[pos.symbol.trim().toUpperCase()] =
-              DateTime.now().toUtc();
+          final nowUtc = DateTime.now().toUtc();
+          _stopLossCooldownMap[pos.symbol.trim().toUpperCase()] = nowUtc;
+          final closedTheme = MarketRules.extractThemeKey(pos.symbol, pos.name);
+          if (closedTheme != 'THEME_GENERIC') {
+            _themeExitCooldownMap[closedTheme] = nowUtc;
+          }
         }
         final double ret = (pos.costPrice > 0)
             ? ((res.executedPrice - pos.costPrice) / pos.costPrice * 100)
@@ -1954,11 +2038,16 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
         return;
       }
 
+      final bool liveAutoMode = BrokerRouter.instance.isLiveAutoMode;
       final (account, positions) = await budget.read(
-        '核对模拟账户和持仓',
+        liveAutoMode ? '核对实盘账户和持仓' : '核对模拟账户和持仓',
         () async => (
-          await PaperTradingAdapter.instance.queryAccount(),
-          await PaperTradingAdapter.instance.queryPositions(),
+          liveAutoMode
+              ? await BrokerRouter.instance.queryAccount()
+              : await PaperTradingAdapter.instance.queryAccount(),
+          liveAutoMode
+              ? await BrokerRouter.instance.queryPositions()
+              : await PaperTradingAdapter.instance.queryPositions(),
         ),
         limit: const Duration(seconds: 6),
       );
@@ -2040,6 +2129,27 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               ));
             }
           } catch (_) {}
+        } else if (!pos.isBoughtToday &&
+            !shakeoutProtected &&
+            pos.profitRatio < 0.005 &&
+            !pos.isCurveRising) {
+          try {
+            final dailyBars = await MarketDataService.instance
+                .fetchRealKLineCandles(pos.symbol, limit: 70, frequency: '101')
+                .timeout(const Duration(milliseconds: 1200));
+            if (ExitPolicy.confirmedDailyTrendBreak(
+              pos,
+              dailyBars,
+              DateTime.now().toUtc(),
+            )) {
+              unawaited(_executeAutoPilotSell(
+                pos: pos,
+                reason:
+                    '[${pos.horizonBadge}] 连续3个交易日收盘跌破日线趋势均线且未转强，执行结构趋势止损',
+                lesson: '日线趋势破位后及时退出弱势滞涨标的，释放资金等待顺势龙头',
+              ));
+            }
+          } catch (_) {}
         }
       }
       if (_sellingSymbols.isNotEmpty) {
@@ -2067,13 +2177,16 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
         ..clear()
         ..addAll(sessionCooldowns);
 
-      final Set<String> occupiedThemes = {};
+      final Map<String, int> occupiedThemeCounts = {};
+      final Map<String, double> occupiedThemeValues = {};
       final Map<String, int> heldBucketCounts = {};
       int heldEtfCount = 0;
       for (final p in _positions) {
         final th = MarketRules.extractThemeKey(p.symbol, p.name);
         if (th != "THEME_GENERIC") {
-          occupiedThemes.add(th);
+          occupiedThemeCounts[th] = (occupiedThemeCounts[th] ?? 0) + 1;
+          occupiedThemeValues[th] =
+              (occupiedThemeValues[th] ?? 0.0) + max(p.totalCost, p.marketValue);
         }
         if (MarketRules.isEtf(p.symbol)) {
           heldEtfCount++;
@@ -2083,6 +2196,17 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           MarketRules.resolveRegion(p.symbol),
         );
         heldBucketCounts[bkt] = (heldBucketCounts[bkt] ?? 0) + 1;
+      }
+
+      const double maxThemeClusterWeight = 0.65;
+      const int maxPositionsPerThemeCluster = 2;
+      double themeClusterRoomFor(String sym, String name) {
+        final String theme = MarketRules.extractThemeKey(sym, name);
+        if (theme == "THEME_GENERIC" || theme.startsWith("SYM_")) {
+          return _accountInfo.totalEquity;
+        }
+        final used = occupiedThemeValues[theme] ?? 0.0;
+        return max(0.0, _accountInfo.totalEquity * maxThemeClusterWeight - used);
       }
 
       final bool isBearMacro = _macroRsrsRegime.regime == MacroMarketRegime.bear;
@@ -2129,10 +2253,22 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
         }
         final String theme = MarketRules.extractThemeKey(cleanSym, name);
         if (theme == "THEME_CASH_BOND") return true;
-        if (!needsResidualCashSweep &&
-            theme != "THEME_GENERIC" &&
-            occupiedThemes.contains(theme)) {
+        final themeCoolUtc = _themeExitCooldownMap[theme];
+        if (themeCoolUtc != null &&
+            DateTime.now().toUtc().difference(themeCoolUtc).inHours < 4) {
           return true;
+        }
+        if (theme != "THEME_GENERIC" && !theme.startsWith("SYM_")) {
+          final int clusterCount = occupiedThemeCounts[theme] ?? 0;
+          if (clusterCount >= maxPositionsPerThemeCluster) return true;
+          final double clusterUsed = occupiedThemeValues[theme] ?? 0.0;
+          if (_accountInfo.totalEquity > 0 &&
+              clusterUsed >= _accountInfo.totalEquity * maxThemeClusterWeight - 50.0) {
+            return true;
+          }
+          if (!needsResidualCashSweep && clusterCount >= 1) {
+            return true;
+          }
         }
         return false;
       }
@@ -2650,6 +2786,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             consensusBullScore: consensus15m?.netBullScore,
             enforceTailT1Window: true,
             allowPullbackEntry: sleeveDecision.isPullbackSetup,
+            themeClusterRoom: themeClusterRoomFor(fresh.code, fresh.name),
             remainingOpenRisk: IntradayPolicy.remainingOpenRisk(
               _positions,
               baseUnitRisk,
@@ -2767,7 +2904,10 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                 s.name,
               );
               if (boughtTheme != "THEME_GENERIC") {
-                occupiedThemes.add(boughtTheme);
+                occupiedThemeCounts[boughtTheme] =
+                    (occupiedThemeCounts[boughtTheme] ?? 0) + 1;
+                occupiedThemeValues[boughtTheme] =
+                    (occupiedThemeValues[boughtTheme] ?? 0.0) + orderValue;
               }
               if (MarketRules.isEtf(s.code)) {
                 heldEtfCount++;
@@ -2784,9 +2924,6 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               }
               final String bkt = _resolveMarketMixBucket(s.code, s.region);
               heldBucketCounts[bkt] = (heldBucketCounts[bkt] ?? 0) + 1;
-              if (s.themeKey != "THEME_GENERIC") {
-                occupiedThemes.add(s.themeKey);
-              }
               if (isT0Candidate) {
                 _t0WaveCooldownMap[s.code.toUpperCase()] = DateTime.now()
                     .toUtc();
@@ -3094,8 +3231,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                 slotType: item.slotType,
                 reasonSnapshot: "人工模拟平仓",
               );
-              final res = await PaperTradingAdapter.instance.submitOrder(order);
-              if (res.success) {
+              final res = BrokerRouter.instance.isLiveAutoMode
+                  ? await BrokerRouter.instance.submitOrder(order)
+                  : await PaperTradingAdapter.instance.submitOrder(order);
+              if (res.success &&
+                  res.executedShares > 0 &&
+                  res.executedPrice > 0) {
                 final int actualSold = res.executedShares > 0
                     ? res.executedShares
                     : sellShares;
@@ -3200,10 +3341,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                   slotType: pos.slotType,
                   reasonSnapshot: "尾盘一键避险清仓",
                 );
-                final res = await PaperTradingAdapter.instance.submitOrder(
-                  order,
-                );
-                if (res.success) {
+                final res = BrokerRouter.instance.isLiveAutoMode
+                    ? await BrokerRouter.instance.submitOrder(order)
+                    : await PaperTradingAdapter.instance.submitOrder(order);
+                if (res.success &&
+                    res.executedShares > 0 &&
+                    res.executedPrice > 0) {
                   final int actualSold = res.executedShares > 0
                       ? res.executedShares
                       : pos.availableShares;
@@ -5311,9 +5454,108 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
           item.name.toLowerCase().contains(kw);
     }).toList();
 
-    final displayedTrades = _showAllTradeHistory
-        ? _tradeHistoryList
-        : _tradeHistoryList.take(3).toList();
+    final bjNowMonth = DateTime.now().toUtc().add(const Duration(hours: 8));
+    bool isCurrentBjMonth(Map<String, dynamic> row) {
+      final dt = DateTime.tryParse(row['trade_time']?.toString() ?? '')
+          ?.toUtc()
+          .add(const Duration(hours: 8));
+      return dt != null &&
+          dt.year == bjNowMonth.year &&
+          dt.month == bjNowMonth.month;
+    }
+    final currentMonthTrades =
+        _tradeHistoryList.where(isCurrentBjMonth).toList();
+    final priorMonthTrades =
+        _tradeHistoryList.where((row) => !isCurrentBjMonth(row)).toList();
+    final displayedCurrentTrades = _showAllTradeHistory
+        ? currentMonthTrades
+        : currentMonthTrades.take(3).toList();
+    final displayedPriorTrades = _showAllTradeHistory
+        ? priorMonthTrades
+        : priorMonthTrades.take(3).toList();
+
+    Widget buildTradeHistoryRow(Map<String, dynamic> t) {
+      final pnl = (t['realized_pnl'] as num?)?.toDouble() ?? 0.0;
+      final action = t['action']?.toString() ?? '买入成交';
+      final isClose = action.contains('平仓');
+      return Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: Colors.black12),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: isClose
+                    ? Colors.purple.withOpacity(0.12)
+                    : Colors.blue.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                action,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: isClose ? Colors.purple : Colors.blue,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "${t['name']} (${t['symbol']})",
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Text(
+                    "¥${(t['price'] as num).toStringAsFixed(2)} × ${(t['amount'] as int) * 100}股 | 规费: ¥${(t['fee'] as num).toStringAsFixed(2)}",
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.black54,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (isClose)
+                  Text(
+                    "${pnl >= 0 ? '+' : '-'}¥${pnl.abs().toStringAsFixed(2)}",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: pnl >= 0 ? Colors.redAccent : Colors.green,
+                    ),
+                  )
+                else
+                  const Text(
+                    "开仓建仓",
+                    style: TextStyle(fontSize: 12, color: Colors.black45),
+                  ),
+                Text(
+                  MarketTradingStatus.formatBeijingTime(
+                    t['trade_time']?.toString(),
+                  ),
+                  style: const TextStyle(fontSize: 11.5, color: Colors.black38),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
 
     return LazyFeed(
       padding: const EdgeInsets.all(12),
@@ -5984,7 +6226,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                 ],
               ),
               const SizedBox(height: 8),
-              if (_tradeHistoryList.isEmpty)
+              if (currentMonthTrades.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: Text(
@@ -5992,126 +6234,48 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 )
-              else ...[
-                ...displayedTrades.map((t) {
-                  final pnl = (t['realized_pnl'] as num?)?.toDouble() ?? 0.0;
-                  final action = t['action']?.toString() ?? '买入成交';
-                  final isClose = action.contains('平仓');
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.black12),
+              else
+                ...displayedCurrentTrades.map(buildTradeHistoryRow),
+              if (priorMonthTrades.isNotEmpty) ...[
+                const Divider(height: 14),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    "跨月未归档历史记录（共 ${priorMonthTrades.length} 笔，不计入本月统计）",
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: Colors.black54,
+                      fontWeight: FontWeight.w600,
                     ),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isClose
-                                ? Colors.purple.withOpacity(0.12)
-                                : Colors.blue.withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            action,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isClose ? Colors.purple : Colors.blue,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                "${t['name']} (${t['symbol']})",
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              Text(
-                                "¥${(t['price'] as num).toStringAsFixed(2)} × ${(t['amount'] as int) * 100}股 | 规费: ¥${(t['fee'] as num).toStringAsFixed(2)}",
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.black54,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            if (isClose)
-                              Text(
-                                "${pnl >= 0 ? '+' : '-'}¥${pnl.abs().toStringAsFixed(2)}",
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: pnl >= 0
-                                      ? Colors.redAccent
-                                      : Colors.green,
-                                ),
-                              )
-                            else
-                              const Text(
-                                "开仓建仓",
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.black45,
-                                ),
-                              ),
-                            Text(
-                              MarketTradingStatus.formatBeijingTime(
-                                t['trade_time']?.toString(),
-                              ),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: Colors.black38,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                  ),
+                ),
+                ...displayedPriorTrades.map(buildTradeHistoryRow),
+              ],
+              if (currentMonthTrades.length > 3 || priorMonthTrades.length > 3)
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () => setState(
+                      () => _showAllTradeHistory = !_showAllTradeHistory,
                     ),
-                  );
-                }),
-                if (_tradeHistoryList.length > 3)
-                  Center(
-                    child: TextButton.icon(
-                      onPressed: () => setState(
-                        () => _showAllTradeHistory = !_showAllTradeHistory,
-                      ),
-                      icon: Icon(
-                        _showAllTradeHistory
-                            ? Icons.expand_less
-                            : Icons.expand_more,
-                        size: 16,
-                        color: const Color(0xFF047857),
-                      ),
-                      label: Text(
-                        _showAllTradeHistory
-                            ? "收起历史明细 (仅显示最近3笔)"
-                            : "点击展开全部 ${_tradeHistoryList.length} 笔历史记录 ▾",
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF047857),
-                          fontWeight: FontWeight.bold,
-                        ),
+                    icon: Icon(
+                      _showAllTradeHistory
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      size: 16,
+                      color: const Color(0xFF047857),
+                    ),
+                    label: Text(
+                      _showAllTradeHistory
+                          ? "收起历史明细 (仅显示最近3笔)"
+                          : "点击展开全部 ${_tradeHistoryList.length} 笔历史记录 ▾",
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF047857),
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
                   ),
-              ],
+                ),
             ],
           ),
         ),

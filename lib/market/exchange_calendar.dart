@@ -2,8 +2,9 @@ import '../market_models.dart' show MarketRegion;
 import 'derivatives_spec.dart';
 
 /// Verified exchange-local calendars. Unknown years fail closed until updated.
-/// Sources: SSE 10767108 and 10802507, HKEX CT/063/24, CT/075/25 and
-/// CT/077/26, NYSE hours-calendars and the Jan 9, 2025 closure notice.
+/// Sources: SSE/SZSE/BSE 2025-2027 holiday notices (2027 released 2026-12-23),
+/// HKEX CT/063/24, CT/075/25 and CT/077/26, NYSE hours-calendars, and the
+/// 2027 five-exchange domestic futures holiday and night-session schedule.
 class ExchangeCalendar {
   static const holidays = <MarketRegion, Map<int, Set<String>>>{
     MarketRegion.aShare: {
@@ -44,6 +45,26 @@ class ExchangeCalendar {
         '09-25',
         '10-01',
         '10-02',
+        '10-05',
+        '10-06',
+        '10-07',
+      },
+      2027: {
+        '01-01',
+        '02-05',
+        '02-08',
+        '02-09',
+        '02-10',
+        '02-11',
+        '02-12',
+        '04-05',
+        '05-03',
+        '05-04',
+        '05-05',
+        '06-09',
+        '09-15',
+        '10-01',
+        '10-04',
         '10-05',
         '10-06',
         '10-07',
@@ -402,10 +423,16 @@ class ExchangeCalendar {
         );
       }
 
-      // Evening night session: 21:00-23:59 (or 21:00-23:00) on trading days whose next day is not a holiday
+      // Evening night session: 21:00-23:59 (or 21:00-23:00) on trading days
+      // that are not the eve of a statutory holiday (including Friday eves
+      // before Saturday-start holidays such as 2027-04-02 and 2027-04-30).
       if (minute >= 1260 && nightClose > 0) {
         final nextDay = DateTime.utc(local.year, local.month, local.day + 1);
-        final bool nextIsHoliday = _isHolidayDate(region, nextDay);
+        final nextMonday = DateTime.utc(local.year, local.month, local.day + 3);
+        final bool nextIsHoliday =
+            _isHolidayDate(region, nextDay) ||
+            (local.weekday == DateTime.friday &&
+                _isHolidayDate(region, nextMonday));
         if (!nextIsHoliday) {
           if (nightClose >= 1260) {
             if (minute < nightClose) {

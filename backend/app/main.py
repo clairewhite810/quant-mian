@@ -3,13 +3,14 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import os
 import re
 import threading
 from typing import Any, Literal, Protocol
 import uuid
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from app.config import settings
 from app.market_data.http_provider import HttpMarketProvider
@@ -51,17 +52,42 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "version": "1.0.1"}
 
 
-async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
-    """Optional local-dev auth; production fails closed without a configured key."""
+async def require_api_key(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+    x_quant_timestamp: str | None = Header(default=None),
+    x_quant_signature: str | None = Header(default=None),
+) -> None:
+    """Optional local-dev auth; enforces API key and optional HMAC-SHA256 replay protection."""
     expected = settings.api_key
     if not expected:
         if settings.app_env.strip().lower() in {"prod", "production"}:
             raise HTTPException(
                 status_code=503, detail={"code": "api_auth_not_configured"}
             )
-        return
-    if x_api_key is None or not hmac.compare_digest(x_api_key, expected):
+    elif x_api_key is None or not hmac.compare_digest(x_api_key, expected):
         raise HTTPException(status_code=401, detail={"code": "unauthorized"})
+
+    hmac_secret = os.getenv("QUANT_API_SECRET", "").strip()
+    if hmac_secret:
+        if not x_quant_timestamp or not x_quant_signature:
+            raise HTTPException(status_code=401, detail={"code": "missing_hmac_signature"})
+        try:
+            ts = int(x_quant_timestamp)
+        except ValueError:
+            raise HTTPException(status_code=401, detail={"code": "invalid_timestamp"})
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        if abs(now_ts - ts) > 300:
+            raise HTTPException(status_code=401, detail={"code": "timestamp_expired"})
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        payload = f"{x_quant_timestamp}:{request.method.upper()}:{request.url.path}:{raw_body}"
+        expected_sig = hmac.new(
+            hmac_secret.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(x_quant_signature.lower(), expected_sig.lower()):
+            raise HTTPException(status_code=401, detail={"code": "invalid_hmac_signature"})
 
 
 def validate_symbol(symbol: str) -> str:
@@ -151,6 +177,7 @@ class BrokerGatewayProtocol(Protocol):
     def get_account(self) -> dict[str, Any]: ...
     def get_positions(self) -> list[dict[str, Any]]: ...
     def submit_order(self, payload: BrokerOrderRequest) -> dict[str, Any]: ...
+    def get_order(self, order_id: str) -> dict[str, Any]: ...
     def cancel_order(self, order_id: str) -> dict[str, Any]: ...
     def cancel_all(self) -> dict[str, Any]: ...
 
@@ -204,6 +231,8 @@ class InMemoryBrokerGateway:
                 "realized_pnl": round(self._realized_pnl, 4),
                 "today_pnl": round(self._today_pnl, 4),
                 "broker_channel": self._broker_channel,
+                "gateway_mode": "paper_gateway",
+                "is_live_broker": False,
                 "reconciled_at": datetime.now(timezone.utc).isoformat(),
             }
 
@@ -220,6 +249,7 @@ class InMemoryBrokerGateway:
                     "current_price": round(float(p["current_price"]), 6),
                     "contract_multiplier": float(p["contract_multiplier"]),
                     "margin_used": round(float(p["margin_used"]), 4),
+                    "buy_time": p.get("buy_time"),
                 }
                 for p in self._positions.values()
                 if p["shares"] > 0
@@ -322,6 +352,7 @@ class InMemoryBrokerGateway:
                         "current_price": payload.price,
                         "contract_multiplier": payload.contract_multiplier,
                         "margin_used": notional,
+                        "buy_time": datetime.now(timezone.utc).isoformat(),
                     }
                 else:
                     total_shares = pos["shares"] + payload.shares
@@ -431,6 +462,15 @@ class InMemoryBrokerGateway:
                     pos["shares"], pos["available_shares"] + frozen_shares
                 )
 
+    def get_order(self, order_id: str) -> dict[str, Any]:
+        with self._lock:
+            stored = self._orders_by_id.get(order_id)
+            if stored is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "order_not_found"}
+                )
+            return {k: v for k, v in stored.items() if k != "_meta"}
+
     def cancel_order(self, order_id: str) -> dict[str, Any]:
         with self._lock:
             stored = self._orders_by_id.get(order_id)
@@ -490,6 +530,11 @@ async def create_broker_order(
     payload: BrokerOrderRequest = Body(...),
 ) -> dict[str, Any]:
     return broker_gateway.submit_order(payload)
+
+
+@app.get("/v1/broker/orders/{order_id}", dependencies=[Depends(require_api_key)])
+async def get_broker_order(order_id: str) -> dict[str, Any]:
+    return broker_gateway.get_order(order_id)
 
 
 @app.post(

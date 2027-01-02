@@ -103,6 +103,7 @@ class EntryPlanner {
     double? consensusBullScore,
     bool enforceTailT1Window = false,
     bool allowPullbackEntry = false,
+    double? themeClusterRoom,
   }) {
     final clock = (now ?? DateTime.now()).toUtc();
     final block = IntradayPolicy.entryBlock(
@@ -364,6 +365,9 @@ class EntryPlanner {
       min(deployable, equity * effectivePosCap),
       equity * effectiveExposureLimit - marketValue,
     );
+    if (themeClusterRoom != null && themeClusterRoom.isFinite) {
+      budget = min(budget, max(0.0, themeClusterRoom));
+    }
     if (t1)
       budget = min(
         budget,

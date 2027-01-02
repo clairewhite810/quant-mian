@@ -280,14 +280,18 @@ class MultiSleeveEngine {
         ? (0.75 * primaryPred.blendedZScore + 0.25 * intradayPred.blendedZScore)
         : primaryPred.blendedZScore;
 
-    // 1. Joint euphoria & climax spike guard: do not misclassify narrow-range
-    // flat/pullback morning bounces (RSI~45, MA5<=0%) as chase spikes.
+    // 1. Joint euphoria & climax spike guard: block buying intraday tops
+    // while keeping narrow-range flat/pullback morning bounces eligible.
     final bool isEuphoriaIbs = ibs >= 0.85 &&
         (features.roc1 >= 0.025 ||
             quote.change >= 2.8 ||
             ma5 >= 0.015 ||
             rsi14 >= 68.0);
-    if (isEuphoriaIbs || rsi14 >= 78.0 || ma5 > 0.045) {
+    final bool isEtfTopChase = isAShareT0Etf &&
+        ibs >= 0.80 &&
+        (features.roc1 >= 0.012 || quote.change >= 1.5) &&
+        ma5 >= 0.008;
+    if (isEuphoriaIbs || isEtfTopChase || rsi14 >= 75.0 || ma5 > 0.035 || ma20 > 0.052) {
       final ma5Sign = ma5 >= 0 ? '+' : '';
       return MultiSleeveDecision(
         accepted: false,
@@ -329,18 +333,19 @@ class MultiSleeveEngine {
       );
     }
 
-    // 3. Structural uptrend gate (SMA20 > SMA60) with an OOS-verified
-    // Reclaimed-MA20 recovery channel for zero-stamp-duty A-share T+0 ETFs.
+    // 3. Structural uptrend gate (SMA20 > SMA60) with a guarded Reclaimed-MA20
+    // recovery channel for zero-stamp-duty A-share T+0 ETFs (blocks deep bear knives).
     final sma20ToSma60 = (1.0 + ma60) / max(0.01, 1.0 + ma20);
     final bool smaUptrend =
-        !hasDaily || dailyCandles.length < 40 || sma20ToSma60 > 1.002;
+        !hasDaily || dailyCandles.length < 40 || sma20ToSma60 > 1.003;
     final bool isReboundEtf = isAShareT0Etf &&
         !smaUptrend &&
         ma20 > 0.0 &&
-        (roc20 > 0.0 ||
-            (marketUpRatio >= 0.55 &&
+        ma60 > -0.025 &&
+        (roc20 > 0.005 ||
+            (marketUpRatio >= 0.58 &&
                 ma5 >= -0.004 &&
-                features.roc5 > -0.005));
+                features.roc5 > 0.0));
     if (!smaUptrend && !isReboundEtf) {
       return MultiSleeveDecision(
         accepted: false,

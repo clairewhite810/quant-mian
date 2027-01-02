@@ -163,7 +163,8 @@ class MarketRules {
     final clean = symbol.trim();
     return clean.startsWith("300") ||
         clean.startsWith("301") ||
-        clean.startsWith("688");
+        clean.startsWith("688") ||
+        clean.startsWith("588");
   }
 
   static double priceLimitRatio(String symbol) {
@@ -229,7 +230,9 @@ class MarketRules {
     if (cleanName.contains("恒生科技") ||
         cleanName.contains("恒指科技") ||
         cleanName.contains("港股科技") ||
-        cleanName.contains("港股通科技")) {
+        cleanName.contains("港股通科技") ||
+        cleanName.contains("恒生互联网") ||
+        cleanName.contains("中概互联")) {
       return "THEME_HK_TECH";
     }
     if (cleanName.contains("恒生医疗") ||
@@ -242,14 +245,38 @@ class MarketRules {
         cleanName.contains("医疗")) {
       return "THEME_HK_BIOMED";
     }
-    if (cleanName.contains("恒生互联网") || cleanName.contains("中概互联")) {
-      return "THEME_HK_INTERNET";
+    if (cleanName.contains("纳指") ||
+        cleanName.contains("纳斯达克") ||
+        cleanName.contains("标普") ||
+        cleanName.contains("美国50") ||
+        cleanName.contains("美国") ||
+        cleanName.contains("美股") ||
+        cleanName.contains("道琼斯") ||
+        cleanName.contains("道指") ||
+        cleanCode == "159577" ||
+        cleanCode == "159509" ||
+        cleanCode == "159501" ||
+        cleanCode == "159513" ||
+        cleanCode == "159529" ||
+        cleanCode == "159612" ||
+        cleanCode == "159632" ||
+        cleanCode == "159655" ||
+        cleanCode == "159659" ||
+        cleanCode == "159941" ||
+        cleanCode == "513100" ||
+        cleanCode == "513400" ||
+        cleanCode == "513500") {
+      return "THEME_US_EQUITY";
     }
-    if (cleanName.contains("纳指") || cleanName.contains("纳斯达克")) {
-      return "THEME_US_NASDAQ";
+    if (cleanName.contains("德国") ||
+        cleanName.contains("法国") ||
+        cleanName.contains("欧洲") ||
+        cleanCode == "513030" ||
+        cleanCode == "513080") {
+      return "THEME_EU_EQUITY";
     }
-    if (cleanName.contains("标普")) {
-      return "THEME_US_SP500";
+    if (cleanName.contains("东南亚") || cleanCode == "513730") {
+      return "THEME_SEA_TECH";
     }
     if (cleanName.contains("日经")) {
       return "THEME_JP_NIKKEI";

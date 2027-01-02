@@ -144,6 +144,20 @@ void main() {
         MarketRegion.aShare,
         now: bj('2027-01-04T10:00:00'),
       ).open,
+      isTrue,
+    );
+    expect(
+      MarketTradingStatus.sessionFor(
+        MarketRegion.aShare,
+        now: bj('2027-01-02T13:47:00'),
+      ).statusName,
+      'A股周末休市',
+    );
+    expect(
+      MarketTradingStatus.sessionFor(
+        MarketRegion.aShare,
+        now: bj('2028-01-04T10:00:00'),
+      ).open,
       isFalse,
     );
   });
