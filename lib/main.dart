@@ -1178,7 +1178,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
     try {
       final bool liveAuto = BrokerRouter.instance.isLiveAutoMode;
       final snapshot = liveAuto
-          ? await BrokerRouter.instance.queryPositions()
+          ? List<PositionItem>.from(_positions)
           : await DatabaseHelper.instance.loadPositions();
       final symbols = snapshot.map((p) => p.symbol).toSet();
       _holdingQuoteTimes.removeWhere((symbol, _) => !symbols.contains(symbol));
@@ -1192,94 +1192,98 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
       final active = snapshot
           .where((p) => MarketTradingStatus.isAssetTradableNow(p.symbol))
           .toList();
-      if (active.isEmpty) {
-        // Read-only closing reference valuation refresh once per symbol while
-        // closed so UI cards reflect the latest closing print without firing orders.
-        final needClosedSync = snapshot
-            .where((p) => !_closedValuationSyncedSymbols.contains(p.symbol))
-            .toList();
-        if (needClosedSync.isEmpty) return;
-        bool updatedClosed = false;
-        final updatedSnapshot = List<PositionItem>.from(snapshot);
-        for (int i = 0; i < updatedSnapshot.length; i++) {
-          final p = updatedSnapshot[i];
-          if (_closedValuationSyncedSymbols.contains(p.symbol)) continue;
-          _closedValuationSyncedSymbols.add(p.symbol);
-          final q = await MarketDataService.instance
-              .fetchSingleStockRealtimeQuote(p.symbol)
-              .timeout(const Duration(seconds: 4), onTimeout: () => null);
-          if (!mounted || q == null || !q.isValidPrice) continue;
-          if ((q.price - p.currentPrice).abs() < 1e-6) continue;
-          final history = List<double>.from(p.priceHistory);
-          if (history.isEmpty || history.last != q.price) history.add(q.price);
-          if (history.length > 40) history.removeRange(0, history.length - 40);
-          final marked = PositionItem(
-            symbol: p.symbol,
-            name: p.name,
-            costPrice: p.costPrice,
-            currentPrice: q.price,
-            amount: p.amount,
-            buyTime: p.buyTime,
-            slotType: p.slotType,
-            atr: p.atr,
-            reservedHands: p.reservedHands,
-            entryFeeRemaining: p.entryFeeRemaining,
-            priceHistory: history,
-            highestPriceSinceBuy: max(p.highestPriceSinceBuy, q.price),
-            lowestPriceSinceBuy: min(p.lowestPriceSinceBuy, q.price),
-          );
-          updatedSnapshot[i] = marked;
-          updatedClosed = true;
-          if (!liveAuto) {
-            await DatabaseHelper.instance.savePosition(marked);
-          }
-        }
-        if (updatedClosed) {
-          if (liveAuto) {
-            BrokerRouter.instance.syncPositionsMemory(updatedSnapshot);
-          }
-          await _refreshAccountAndPositions(refreshReports: false);
-        }
-        return;
-      }
-      _closedValuationSyncedSymbols.removeAll(active.map((p) => p.symbol));
-      unawaited(_refreshRiskHeadlines());
+      final closedNeedSync = snapshot
+          .where(
+            (p) =>
+                !MarketTradingStatus.isAssetTradableNow(p.symbol) &&
+                !_closedValuationSyncedSymbols.contains(p.symbol),
+          )
+          .toList();
       final liveUpdatedMap = <String, PositionItem>{
         for (final p in snapshot) p.symbol: p,
       };
-      await Future.wait(active.map((p) async {
-        final market = MarketDataService.instance;
-        final q = await market
-            .fetchHoldingQuote(p.symbol)
-            .timeout(const Duration(seconds: 5), onTimeout: () => null);
-        if (!mounted || !MarketTradingStatus.isAssetTradableNow(p.symbol)) return;
-        if (q == null) {
-          final now = DateTime.now();
-          final missingSince = _missingHoldingQuotes.putIfAbsent(p.symbol, () => now);
-          if (_isAutoPilotEnabled &&
-              now.difference(missingSince) >= const Duration(seconds: 90) &&
-              _alertedSymbols.add('${p.symbol}_quote_missing')) {
-            unawaited(SystemNotificationService.instance.showWeChatStyleNotification(
-              title: '${p.symbol} 平仓报价待恢复',
-              body: '${p.name} · ${market.holdingQuoteStatus(p.symbol)}。'
-                  '收到有效报价后继续核验止盈和止损。',
-              alertId: SystemNotificationService.holdingQuoteAlertId(p.symbol),
-            ));
-          }
-          return;
-        }
-        final seen = _holdingQuoteTimes[p.symbol];
-        if (seen != null && q.timestamp.isBefore(seen)) return;
-        _clearHoldingQuoteGap(p.symbol, firstValidQuote: seen == null);
-        _holdingQuoteTimes[p.symbol] = q.timestamp;
+      bool updatedClosed = false;
+      for (final p in closedNeedSync) {
+        final q = await MarketDataService.instance
+            .fetchSingleStockRealtimeQuote(p.symbol)
+            .timeout(const Duration(seconds: 4), onTimeout: () => null);
+        if (!mounted || q == null || !q.isValidPrice) continue;
+        // Mark synced only after receiving a valid closing reference quote so
+        // transient cold-start timeouts retry cleanly.
+        _closedValuationSyncedSymbols.add(p.symbol);
+        if ((q.price - p.currentPrice).abs() < 1e-6) continue;
         final history = List<double>.from(p.priceHistory);
         if (history.isEmpty || history.last != q.price) history.add(q.price);
         if (history.length > 40) history.removeRange(0, history.length - 40);
-        final double observedPeak =
-            p.isBoughtToday ? q.price : max(q.price, q.high);
-        final double observedLow =
-            (!p.isBoughtToday && q.low > 0) ? min(q.price, q.low) : q.price;
         final marked = PositionItem(
+          symbol: p.symbol,
+          name: p.name,
+          costPrice: p.costPrice,
+          currentPrice: q.price,
+          amount: p.amount,
+          buyTime: p.buyTime,
+          slotType: p.slotType,
+          atr: p.atr,
+          reservedHands: p.reservedHands,
+          entryFeeRemaining: p.entryFeeRemaining,
+          priceHistory: history,
+          highestPriceSinceBuy: max(p.highestPriceSinceBuy, q.price),
+          lowestPriceSinceBuy: min(p.lowestPriceSinceBuy, q.price),
+          side: p.side,
+          contractMultiplier: p.contractMultiplier,
+          marginRatio: p.marginRatio,
+        );
+        liveUpdatedMap[p.symbol] = marked;
+        updatedClosed = true;
+        if (!liveAuto) {
+          await DatabaseHelper.instance.savePosition(marked);
+        }
+      }
+      if (active.isNotEmpty) {
+        _closedValuationSyncedSymbols.removeAll(active.map((p) => p.symbol));
+        unawaited(_refreshRiskHeadlines());
+        await Future.wait(active.map((p) async {
+          final market = MarketDataService.instance;
+          final q = await market
+              .fetchHoldingQuote(p.symbol)
+              .timeout(const Duration(seconds: 5), onTimeout: () => null);
+          if (!mounted || !MarketTradingStatus.isAssetTradableNow(p.symbol)) {
+            return;
+          }
+          if (q == null) {
+            final now = DateTime.now();
+            final missingSince = _missingHoldingQuotes.putIfAbsent(
+              p.symbol,
+              () => now,
+            );
+            if (_isAutoPilotEnabled &&
+                now.difference(missingSince) >= const Duration(seconds: 90) &&
+                _alertedSymbols.add('${p.symbol}_quote_missing')) {
+              unawaited(
+                SystemNotificationService.instance.showWeChatStyleNotification(
+                  title: '${p.symbol} 平仓报价待恢复',
+                  body: '${p.name} · ${market.holdingQuoteStatus(p.symbol)}。'
+                      '收到有效报价后继续核验止盈和止损。',
+                  alertId: SystemNotificationService.holdingQuoteAlertId(
+                    p.symbol,
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+          final seen = _holdingQuoteTimes[p.symbol];
+          if (seen != null && q.timestamp.isBefore(seen)) return;
+          _clearHoldingQuoteGap(p.symbol, firstValidQuote: seen == null);
+          _holdingQuoteTimes[p.symbol] = q.timestamp;
+          final history = List<double>.from(p.priceHistory);
+          if (history.isEmpty || history.last != q.price) history.add(q.price);
+          if (history.length > 40) history.removeRange(0, history.length - 40);
+          final double observedPeak =
+              p.isBoughtToday ? q.price : max(q.price, q.high);
+          final double observedLow =
+              (!p.isBoughtToday && q.low > 0) ? min(q.price, q.low) : q.price;
+          final marked = PositionItem(
             symbol: p.symbol,
             name: p.name,
             costPrice: p.costPrice,
@@ -1293,17 +1297,50 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             priceHistory: history,
             highestPriceSinceBuy: max(p.highestPriceSinceBuy, observedPeak),
             lowestPriceSinceBuy: min(p.lowestPriceSinceBuy, observedLow),
+            side: p.side,
+            contractMultiplier: p.contractMultiplier,
+            marginRatio: p.marginRatio,
           );
-        liveUpdatedMap[p.symbol] = marked;
-        _checkPositionExit(marked, q);
-        if (!liveAuto) {
-          await DatabaseHelper.instance.savePosition(marked);
-        }
-      })).timeout(const Duration(seconds: 12), onTimeout: () => const []);
-      if (liveAuto) {
-        BrokerRouter.instance.syncPositionsMemory(liveUpdatedMap.values.toList());
+          liveUpdatedMap[p.symbol] = marked;
+          _checkPositionExit(marked, q);
+          if (!liveAuto) {
+            await DatabaseHelper.instance.savePosition(marked);
+          }
+        })).timeout(const Duration(seconds: 12), onTimeout: () => const []);
       }
-      await _refreshAccountAndPositions(refreshReports: false);
+      if (active.isEmpty && !updatedClosed) return;
+      if (liveAuto) {
+        final nextPositions = liveUpdatedMap.values.toList();
+        BrokerRouter.instance.syncPositionsMemory(nextPositions);
+        if (mounted) {
+          final nextMarketValue = nextPositions.fold<double>(
+            0.0,
+            (sum, p) => sum + p.marketValue,
+          );
+          final nextEquity = _accountInfo.availableCash + nextMarketValue;
+          setState(() {
+            _positions = nextPositions;
+            _accountInfo = AccountInfo(
+              initialCapital: _accountInfo.initialCapital,
+              availableCash: _accountInfo.availableCash,
+              marketValue: nextMarketValue,
+              totalEquity: nextEquity,
+              floatingPnl: nextEquity -
+                  _accountInfo.initialCapital -
+                  _accountInfo.realizedPnl,
+              realizedPnl: _accountInfo.realizedPnl,
+              todayPnl: _accountInfo.todayPnl,
+              entryRiskMultiplier: _accountInfo.entryRiskMultiplier,
+              isCircuitBreakerActive: _accountInfo.isCircuitBreakerActive,
+              circuitBreakerReason: _accountInfo.circuitBreakerReason,
+              isLedgerConsistent: _accountInfo.isLedgerConsistent,
+              riskPeakEquity: _accountInfo.riskPeakEquity,
+            );
+          });
+        }
+      } else {
+        await _refreshAccountAndPositions(refreshReports: false);
+      }
     } catch (error) {
       if (mounted)
         setState(() {
@@ -1814,7 +1851,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             "CLOSE_${DateTime.now().millisecondsSinceEpoch}_${pos.symbol}",
         symbol: pos.symbol,
         name: pos.name,
-        action: OrderAction.sell,
+        action: pos.side == PositionSide.short
+            ? OrderAction.buy
+            : OrderAction.sell,
+        side: pos.side,
+        offset: OrderOffsetFlag.close,
+        contractMultiplier: pos.contractMultiplier,
         price: pos.currentPrice,
         shares: sellShares,
         slotType: pos.slotType,
@@ -2211,7 +2253,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
 
       final bool isBearMacro = _macroRsrsRegime.regime == MacroMarketRegime.bear;
       final double effectiveMaxPortfolioRate =
-          (isBearMacro && !isUsOpenNow && !isAShareOpenNow)
+          (isBearMacro && !isUsOpenNow)
           ? _macroRsrsRegime.maxExposureRatio
           : IntradayPolicy.maxExposure;
       final double targetCashFloor = isBearMacro && !isUsOpenNow
@@ -3194,10 +3236,10 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
             Text("本次可卖 ${sellShares} 股，共持有 ${item.totalShares} 股"),
             const SizedBox(height: 4),
             Text(
-              "买入成本: ¥${item.costPrice.toStringAsFixed(item.costPrice < 2.0 ? 3 : 2)}",
+              "买入成本: ¥${item.costPrice.toStringAsFixed(MarketRules.isEtf(item.symbol) || item.costPrice < 2.0 ? 3 : 2)}",
             ),
             Text(
-              "当前现价: ¥${item.currentPrice.toStringAsFixed(item.currentPrice < 2.0 ? 3 : 2)}",
+              "当前现价: ¥${item.currentPrice.toStringAsFixed(MarketRules.isEtf(item.symbol) || item.currentPrice < 2.0 ? 3 : 2)}",
             ),
             const SizedBox(height: 6),
             Text(
@@ -3225,7 +3267,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                     "ORD_${DateTime.now().millisecondsSinceEpoch}_${item.symbol}",
                 symbol: item.symbol,
                 name: item.name,
-                action: OrderAction.sell,
+                action: item.side == PositionSide.short
+                    ? OrderAction.buy
+                    : OrderAction.sell,
+                side: item.side,
+                offset: OrderOffsetFlag.close,
+                contractMultiplier: item.contractMultiplier,
                 price: item.currentPrice,
                 shares: sellShares,
                 slotType: item.slotType,
@@ -3236,7 +3283,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                   : await PaperTradingAdapter.instance.submitOrder(order);
               if (res.success &&
                   res.executedShares > 0 &&
-                  res.executedPrice > 0) {
+                  res.executedPrice > 0 &&
+                  (res.status == OrderStatus.filled ||
+                      res.status == OrderStatus.partiallyFilled)) {
                 final int actualSold = res.executedShares > 0
                     ? res.executedShares
                     : sellShares;
@@ -3335,7 +3384,12 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                       "ORD_${DateTime.now().millisecondsSinceEpoch}_${pos.symbol}",
                   symbol: pos.symbol,
                   name: pos.name,
-                  action: OrderAction.sell,
+                  action: pos.side == PositionSide.short
+                      ? OrderAction.buy
+                      : OrderAction.sell,
+                  side: pos.side,
+                  offset: OrderOffsetFlag.close,
+                  contractMultiplier: pos.contractMultiplier,
                   price: pos.currentPrice,
                   shares: pos.availableShares,
                   slotType: pos.slotType,
@@ -3346,7 +3400,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                     : await PaperTradingAdapter.instance.submitOrder(order);
                 if (res.success &&
                     res.executedShares > 0 &&
-                    res.executedPrice > 0) {
+                    res.executedPrice > 0 &&
+                    (res.status == OrderStatus.filled ||
+                        res.status == OrderStatus.partiallyFilled)) {
                   final int actualSold = res.executedShares > 0
                       ? res.executedShares
                       : pos.availableShares;
@@ -5478,6 +5534,9 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
       final pnl = (t['realized_pnl'] as num?)?.toDouble() ?? 0.0;
       final action = t['action']?.toString() ?? '买入成交';
       final isClose = action.contains('平仓');
+      final sym = t['symbol']?.toString() ?? '';
+      final px = (t['price'] as num).toDouble();
+      final pxDec = (MarketRules.isEtf(sym) || px < 2.0) ? 3 : 2;
       return Container(
         margin: const EdgeInsets.only(bottom: 6),
         padding: const EdgeInsets.all(8),
@@ -5518,7 +5577,7 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
                     ),
                   ),
                   Text(
-                    "¥${(t['price'] as num).toStringAsFixed(2)} × ${(t['amount'] as int) * 100}股 | 规费: ¥${(t['fee'] as num).toStringAsFixed(2)}",
+                    "¥${px.toStringAsFixed(pxDec)} × ${(t['amount'] as int) * 100}股 | 规费: ¥${(t['fee'] as num).toStringAsFixed(2)}",
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black54,
@@ -5781,7 +5840,10 @@ class _MainTabScaffoldState extends State<MainTabScaffold>
               final bool isExpanded = _expandedPositionSymbols.contains(
                 item.symbol,
               );
-              final int dec = item.currentPrice < 2.0 ? 3 : 2;
+              final int dec =
+                  (MarketRules.isEtf(item.symbol) || item.currentPrice < 2.0)
+                  ? 3
+                  : 2;
               final levels = _positionLevels(item);
               final currency = MarketRules.priceCurrency(item.symbol);
               final now = DateTime.now();

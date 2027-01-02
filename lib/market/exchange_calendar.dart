@@ -373,6 +373,38 @@ class ExchangeCalendar {
   static bool _isHolidayDate(MarketRegion region, DateTime local) =>
       holidays[region]?[local.year]?.contains(dayKey(local)) == true;
 
+  static bool _isKnownYear(MarketRegion region, int year) =>
+      holidays[region]?[year] != null;
+
+  /// Domestic futures evening session (21:00 -> post-midnight next morning) runs
+  /// only on verified trading days that are not the eve of a statutory holiday,
+  /// including Friday eves before Saturday-start holidays (e.g. 2027-04-02,
+  /// 2027-04-30), and fails closed if the next day/Monday year is unverified.
+  static bool _hasCnFuturesNightSessionOn(DateTime localTradingDay) {
+    if (!isTradingDate(MarketRegion.cnFutures, localTradingDay)) return false;
+    final nextDay = DateTime.utc(
+      localTradingDay.year,
+      localTradingDay.month,
+      localTradingDay.day + 1,
+    );
+    if (!_isKnownYear(MarketRegion.cnFutures, nextDay.year) ||
+        _isHolidayDate(MarketRegion.cnFutures, nextDay)) {
+      return false;
+    }
+    if (localTradingDay.weekday == DateTime.friday) {
+      final nextMonday = DateTime.utc(
+        localTradingDay.year,
+        localTradingDay.month,
+        localTradingDay.day + 3,
+      );
+      if (!_isKnownYear(MarketRegion.cnFutures, nextMonday.year) ||
+          _isHolidayDate(MarketRegion.cnFutures, nextMonday)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static ({bool open, int minutesToClose, bool known, String closedReason})
   session(MarketRegion region, DateTime instant, {String? symbol}) {
     final local = localDateTime(region, instant);
@@ -387,15 +419,17 @@ class ExchangeCalendar {
       final int postMidnightClose =
           (nightClose > 0 && nightClose < 12 * 60) ? nightClose : 0;
 
-      // Post-midnight night session continuation (00:00 - 02:30 / 01:00)
+      // Post-midnight night session continuation (00:00 - 02:30 / 01:00) only
+      // runs when the preceding trading day actually opened an evening session.
       if (postMidnightClose > 0 && minute < postMidnightClose) {
         final prevDay = DateTime.utc(local.year, local.month, local.day - 1);
-        final prevKnown = holidays[region]?[prevDay.year] != null;
-        if (isTradingDate(region, prevDay) && !_isHolidayDate(region, local)) {
+        if (known &&
+            _hasCnFuturesNightSessionOn(prevDay) &&
+            !_isHolidayDate(region, local)) {
           return (
             open: true,
             minutesToClose: postMidnightClose - minute,
-            known: known || prevKnown,
+            known: known,
             closedReason: '',
           );
         }
@@ -423,34 +457,26 @@ class ExchangeCalendar {
         );
       }
 
-      // Evening night session: 21:00-23:59 (or 21:00-23:00) on trading days
-      // that are not the eve of a statutory holiday (including Friday eves
-      // before Saturday-start holidays such as 2027-04-02 and 2027-04-30).
-      if (minute >= 1260 && nightClose > 0) {
-        final nextDay = DateTime.utc(local.year, local.month, local.day + 1);
-        final nextMonday = DateTime.utc(local.year, local.month, local.day + 3);
-        final bool nextIsHoliday =
-            _isHolidayDate(region, nextDay) ||
-            (local.weekday == DateTime.friday &&
-                _isHolidayDate(region, nextMonday));
-        if (!nextIsHoliday) {
-          if (nightClose >= 1260) {
-            if (minute < nightClose) {
-              return (
-                open: true,
-                minutesToClose: nightClose - minute,
-                known: known,
-                closedReason: '',
-              );
-            }
-          } else {
+      // Evening night session: 21:00-23:59 (or 21:00-23:00).
+      if (minute >= 1260 &&
+          nightClose > 0 &&
+          _hasCnFuturesNightSessionOn(local)) {
+        if (nightClose >= 1260) {
+          if (minute < nightClose) {
             return (
               open: true,
-              minutesToClose: (1440 - minute) + nightClose,
+              minutesToClose: nightClose - minute,
               known: known,
               closedReason: '',
             );
           }
+        } else {
+          return (
+            open: true,
+            minutesToClose: (1440 - minute) + nightClose,
+            known: known,
+            closedReason: '',
+          );
         }
       }
 

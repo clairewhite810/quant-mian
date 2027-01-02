@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -172,10 +173,54 @@ void main() {
         ).open,
         isTrue,
       );
+      // Normal Saturday post-midnight continuation after 2027-01-08 Fri night -> open.
+      expect(
+        ExchangeCalendar.session(
+          MarketRegion.cnFutures,
+          _bj('2027-01-09T00:30:00'),
+          symbol: 'AU2706',
+        ).open,
+        isTrue,
+      );
+      // Saturday post-midnight after holiday Friday eves MUST stay closed.
+      expect(
+        ExchangeCalendar.session(
+          MarketRegion.cnFutures,
+          _bj('2027-04-03T00:30:00'),
+          symbol: 'AU2706',
+        ).open,
+        isFalse,
+      );
+      expect(
+        ExchangeCalendar.session(
+          MarketRegion.cnFutures,
+          _bj('2027-05-01T00:30:00'),
+          symbol: 'AU2706',
+        ).open,
+        isFalse,
+      );
+      // Unverified 2028 rollover MUST fail closed on both evening and post-midnight.
+      expect(
+        ExchangeCalendar.session(
+          MarketRegion.cnFutures,
+          _bj('2027-12-31T21:30:00'),
+          symbol: 'AU2706',
+        ).open,
+        isFalse,
+      );
+      final ny2028 = ExchangeCalendar.session(
+        MarketRegion.cnFutures,
+        _bj('2028-01-01T00:30:00'),
+        symbol: 'AU2706',
+      );
+      expect(ny2028.open, isFalse);
+      expect(ny2028.known, isFalse);
     });
 
-    test('STAR ETF 588 uses 20% limit and US QDII ETFs unify into THEME_US_EQUITY', () {
+    test('STAR ETF 588/589 use 20% limit, oil ETFs separate from US equity, and code fallbacks work', () {
+      expect(MarketRules.isEtf('589000'), isTrue);
       expect(MarketRules.priceLimitRatio('588000'), 0.20);
+      expect(MarketRules.priceLimitRatio('589000'), 0.20);
       expect(
         MarketRules.extractThemeKey('159577', '美国50ETF汇添富'),
         'THEME_US_EQUITY',
@@ -187,6 +232,26 @@ void main() {
       expect(
         MarketRules.extractThemeKey('513500', '标普500ETF'),
         'THEME_US_EQUITY',
+      );
+      expect(
+        MarketRules.extractThemeKey('159518', '标普油气ETF'),
+        'THEME_ENERGY_RESOURCE',
+      );
+      expect(
+        MarketRules.extractThemeKey('513350', '标普油气ETF'),
+        'THEME_ENERGY_RESOURCE',
+      );
+      expect(
+        MarketRules.extractThemeKey('159934', ''),
+        'THEME_GOLD',
+      );
+      expect(
+        MarketRules.extractThemeKey('513180', ''),
+        'THEME_HK_TECH',
+      );
+      expect(
+        MarketRules.extractThemeKey('159570', ''),
+        'THEME_HK_BIOMED',
       );
       expect(
         MarketRules.extractThemeKey('513030', '德国ETF'),
@@ -264,6 +329,54 @@ void main() {
       expect(
         ExitPolicy.confirmedDailyTrendBreak(pos, broken, now),
         isTrue,
+      );
+
+      // Duplicate bars for a single broken day must not fake 3 consecutive sessions.
+      final singleDayDuplicated = <MarketCandle>[
+        ...upPart,
+        for (int i = 0; i < 3; i++)
+          MarketCandle(
+            symbol: '159577',
+            market: MarketRegion.aShare,
+            openTime: _bj('2027-01-04T09:30:00'),
+            closeTime: _bj('2027-01-04T15:00:00'),
+            open: 1.59,
+            high: 1.60,
+            low: 1.54,
+            close: 1.55,
+            volume: 420000.0,
+            source: DataSourceKind.live,
+            adjustment: AdjustmentMode.forward,
+            isComplete: true,
+          ),
+      ];
+      expect(
+        ExitPolicy.confirmedDailyTrendBreak(pos, singleDayDuplicated, now),
+        isFalse,
+      );
+
+      // Mixed adjustment modes must fail closed.
+      final mixedAdj = List<MarketCandle>.from(broken);
+      final lastBar = mixedAdj.removeLast();
+      mixedAdj.add(
+        MarketCandle(
+          symbol: lastBar.symbol,
+          market: lastBar.market,
+          openTime: lastBar.openTime,
+          closeTime: lastBar.closeTime,
+          open: lastBar.open,
+          high: lastBar.high,
+          low: lastBar.low,
+          close: lastBar.close,
+          volume: lastBar.volume,
+          source: lastBar.source,
+          adjustment: AdjustmentMode.none,
+          isComplete: true,
+        ),
+      );
+      expect(
+        ExitPolicy.confirmedDailyTrendBreak(pos, mixedAdj, now),
+        isFalse,
       );
     });
 
@@ -563,6 +676,297 @@ void main() {
       expect(second.first.buyTime, DateTime.utc(2027, 1, 4, 6, 26));
       expect(second.first.highestPriceSinceBuy, 1.68);
       expect(second.first.currentPrice, 1.65);
+    });
+
+    test('TradeOrder defaults spot sell offset to close and LiveApiBrokerAdapter validates offset, partial fills, cancel-race fills, path HMAC, and derivatives', () async {
+      final defaultSell = TradeOrder(
+        clientOrderId: 'SELL-DEF',
+        symbol: '159509',
+        name: '纳指科技ETF景顺',
+        action: OrderAction.sell,
+        price: 2.84,
+        shares: 1000,
+        slotType: '实盘直连',
+      );
+      expect(defaultSell.offset, OrderOffsetFlag.close);
+      expect(
+        TradeOrder(
+          clientOrderId: 'BUY-DEF',
+          symbol: '159509',
+          name: '纳指科技ETF景顺',
+          action: OrderAction.buy,
+          price: 2.84,
+          shares: 1000,
+          slotType: '实盘直连',
+        ).offset,
+        OrderOffsetFlag.open,
+      );
+      expect(
+        TradeOrder(
+          clientOrderId: 'SHORT-OPEN-DEF',
+          symbol: 'AU2706',
+          name: '沪金主连',
+          action: OrderAction.sell,
+          side: PositionSide.short,
+          price: 620.0,
+          shares: 2,
+          slotType: '期货空头',
+        ).offset,
+        OrderOffsetFlag.open,
+      );
+
+      // 1. Spot sell sends offset="close" and signs full reverse-proxy path (/api/v1/broker/orders).
+      Map<String, dynamic>? capturedSellBody;
+      String? capturedSig;
+      String? capturedTs;
+      String? capturedRawBody;
+      final fixedClock = DateTime.utc(2027, 1, 5, 2, 0, 0);
+      final sellAdapter = LiveApiBrokerAdapter(
+        config: const LiveApiBrokerConfig(
+          baseUrl: 'https://broker.example.com/api',
+          apiKey: 'k',
+          apiSecret: 'secret-key',
+          autoCancelTimeoutSeconds: 1,
+        ),
+        clock: () => fixedClock,
+        pollInterval: Duration.zero,
+        client: MockClient((req) async {
+          if (req.method == 'POST' && req.url.path == '/api/v1/broker/orders') {
+            capturedRawBody = req.body;
+            capturedSellBody = Map<String, dynamic>.from(
+              jsonDecode(req.body) as Map,
+            );
+            capturedSig = req.headers['X-Quant-Signature'];
+            capturedTs = req.headers['X-Quant-Timestamp'];
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-SELL-OK',
+                'client_order_id': 'SELL-DEF',
+                'status': 'filled',
+                'executed_price': 2.84,
+                'executed_shares': 1000,
+                'fee': 1.0,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      final sellRes = await sellAdapter.submitOrder(defaultSell);
+      expect(sellRes.success, isTrue);
+      expect(capturedSellBody?['action'], 'sell');
+      expect(capturedSellBody?['side'], 'long');
+      expect(capturedSellBody?['offset'], 'close');
+      expect(capturedSellBody?['contract_multiplier'], 1.0);
+      final expectedPayload =
+          '$capturedTs:POST:/api/v1/broker/orders:$capturedRawBody';
+      final expectedSig = Hmac(
+        sha256,
+        utf8.encode('secret-key'),
+      ).convert(utf8.encode(expectedPayload)).toString();
+      expect(capturedSig, expectedSig);
+
+      // 2. Explicitly invalid sell+long+open is rejected locally without hitting HTTP.
+      int badCalls = 0;
+      final guardAdapter = LiveApiBrokerAdapter(
+        config: const LiveApiBrokerConfig(
+          baseUrl: 'https://broker.example.com',
+        ),
+        client: MockClient((_) async {
+          badCalls++;
+          return http.Response('{}', 200);
+        }),
+      );
+      final badRes = await guardAdapter.submitOrder(
+        TradeOrder(
+          clientOrderId: 'BAD-PAIR',
+          symbol: '159509',
+          name: '纳指科技ETF景顺',
+          action: OrderAction.sell,
+          side: PositionSide.long,
+          offset: OrderOffsetFlag.open,
+          price: 2.84,
+          shares: 1000,
+          slotType: '实盘直连',
+        ),
+      );
+      expect(badRes.success, isFalse);
+      expect(badRes.status, OrderStatus.rejected);
+      expect(badCalls, 0);
+
+      // 3. Partial fill polling -> timeout auto-cancel preserves real executed shares.
+      bool partialCancelled = false;
+      final partialAdapter = LiveApiBrokerAdapter(
+        config: const LiveApiBrokerConfig(
+          baseUrl: 'https://broker.example.com',
+          autoCancelTimeoutSeconds: 1,
+        ),
+        pollInterval: const Duration(milliseconds: 1),
+        client: MockClient((req) async {
+          if (req.method == 'POST' && req.url.path == '/v1/broker/orders') {
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-PART-1',
+                'client_order_id': 'P1',
+                'status': 'partially_filled',
+                'executed_price': 2.84,
+                'executed_shares': 1000,
+                'fee': 0.6,
+              }),
+              200,
+            );
+          }
+          if (req.method == 'GET' && req.url.path == '/v1/broker/orders/ORD-PART-1') {
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-PART-1',
+                'client_order_id': 'P1',
+                'status': 'partially_filled',
+                'executed_price': 2.84,
+                'executed_shares': 1000,
+                'fee': 0.6,
+              }),
+              200,
+            );
+          }
+          if (req.method == 'POST' &&
+              req.url.path == '/v1/broker/orders/ORD-PART-1/cancel') {
+            partialCancelled = true;
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-PART-1',
+                'client_order_id': 'P1',
+                'status': 'cancelled',
+                'executed_price': 2.84,
+                'executed_shares': 1000,
+                'fee': 0.6,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      final partialRes = await partialAdapter.submitOrder(
+        TradeOrder(
+          clientOrderId: 'P1',
+          symbol: '159509',
+          name: '纳指科技ETF景顺',
+          action: OrderAction.buy,
+          price: 2.84,
+          shares: 3000,
+          slotType: '实盘直连',
+        ),
+      );
+      expect(partialCancelled, isTrue);
+      expect(partialRes.success, isTrue);
+      expect(partialRes.status, OrderStatus.partiallyFilled);
+      expect(partialRes.executedShares, 1000);
+      expect(partialRes.executedPrice, 2.84);
+      expect(partialRes.fee, 0.6);
+
+      // 4. Cancel race where broker filled order right before cancel -> returns filled result!
+      final raceAdapter = LiveApiBrokerAdapter(
+        config: const LiveApiBrokerConfig(
+          baseUrl: 'https://broker.example.com',
+          autoCancelTimeoutSeconds: 1,
+        ),
+        pollInterval: const Duration(milliseconds: 1),
+        client: MockClient((req) async {
+          if (req.method == 'POST' && req.url.path == '/v1/broker/orders') {
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-RACE-1',
+                'client_order_id': 'R1',
+                'status': 'submitted',
+                'executed_price': 0.0,
+                'executed_shares': 0,
+                'fee': 0.0,
+              }),
+              200,
+            );
+          }
+          if (req.method == 'GET' && req.url.path == '/v1/broker/orders/ORD-RACE-1') {
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-RACE-1',
+                'client_order_id': 'R1',
+                'status': 'submitted',
+                'executed_price': 0.0,
+                'executed_shares': 0,
+                'fee': 0.0,
+              }),
+              200,
+            );
+          }
+          if (req.method == 'POST' &&
+              req.url.path == '/v1/broker/orders/ORD-RACE-1/cancel') {
+            return http.Response(
+              jsonEncode({
+                'order_id': 'ORD-RACE-1',
+                'client_order_id': 'R1',
+                'status': 'filled',
+                'executed_price': 2.85,
+                'executed_shares': 1000,
+                'fee': 1.0,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      final raceRes = await raceAdapter.submitOrder(
+        TradeOrder(
+          clientOrderId: 'R1',
+          symbol: '159509',
+          name: '纳指科技ETF景顺',
+          action: OrderAction.buy,
+          price: 2.85,
+          shares: 1000,
+          slotType: '实盘直连',
+        ),
+      );
+      expect(raceRes.success, isTrue);
+      expect(raceRes.status, OrderStatus.filled);
+      expect(raceRes.executedShares, 1000);
+      expect(raceRes.executedPrice, 2.85);
+
+      // 5. Derivative positions preserve exact lot count, side, and contract multiplier.
+      final derivAdapter = LiveApiBrokerAdapter(
+        config: const LiveApiBrokerConfig(
+          baseUrl: 'https://broker.example.com',
+        ),
+        client: MockClient((req) async {
+          if (req.url.path == '/v1/broker/positions') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode([
+                  {
+                    'symbol': 'AU2706',
+                    'name': '沪金2706',
+                    'side': 'short',
+                    'shares': 2,
+                    'available_shares': 2,
+                    'cost_price': 620.0,
+                    'current_price': 615.0,
+                    'contract_multiplier': 1000.0,
+                  },
+                ]),
+              ),
+              200,
+              headers: const {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      final derivPos = await derivAdapter.queryPositions();
+      expect(derivPos.length, 1);
+      expect(derivPos.first.amount, 2);
+      expect(derivPos.first.side, PositionSide.short);
+      expect(derivPos.first.contractMultiplier, 1000.0);
     });
   });
 }

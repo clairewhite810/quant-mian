@@ -151,7 +151,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     String body = '',
   }) {
     final timestamp = (_clock().toUtc().millisecondsSinceEpoch ~/ 1000).toString();
-    final payload = '$timestamp:${method.toUpperCase()}:$path:$body';
+    final signedPath = _uri(path).path;
+    final payload = '$timestamp:${method.toUpperCase()}:$signedPath:$body';
     final keyBytes = utf8.encode(_config.apiSecret);
     final signature =
         Hmac(sha256, keyBytes).convert(utf8.encode(payload)).toString();
@@ -212,6 +213,24 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     }
     const path = '/v1/broker/orders';
     final isBuy = order.action == OrderAction.buy;
+    final isOpenOffset = order.offset == OrderOffsetFlag.open;
+    final validPair =
+        (order.side == PositionSide.long &&
+            ((isOpenOffset && isBuy) || (!isOpenOffset && !isBuy))) ||
+        (order.side == PositionSide.short &&
+            ((isOpenOffset && !isBuy) || (!isOpenOffset && isBuy)));
+    if (!validPair) {
+      return OrderResult(
+        success: false,
+        clientOrderId: order.clientOrderId,
+        status: OrderStatus.rejected,
+        message:
+            '实盘委托方向与开平标志冲突(${order.action.name}/${order.side.name}/${order.offset.name})',
+        executedPrice: 0,
+        executedShares: 0,
+        fee: 0,
+      );
+    }
     final bodyMap = {
       'client_order_id': order.clientOrderId,
       'symbol': order.symbol,
@@ -223,6 +242,7 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
           : order.offset.name,
       'price': order.price,
       'shares': order.shares,
+      'contract_multiplier': order.contractMultiplier,
       'conviction_tier': order.slotType,
       'reason': order.reasonSnapshot,
     };
@@ -251,7 +271,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
       final orderId = data['order_id']?.toString() ?? '';
       var result = _resultFromOrderPayload(data, order.clientOrderId);
       if ((result.status == OrderStatus.submitted ||
-              result.status == OrderStatus.pending) &&
+              result.status == OrderStatus.pending ||
+              result.status == OrderStatus.partiallyFilled) &&
           orderId.isNotEmpty) {
         result = await _awaitFillOrAutoCancel(
           orderId: orderId,
@@ -339,15 +360,62 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
       } catch (_) {
         continue;
       }
-      if (latest.status == OrderStatus.filled ||
-          latest.status == OrderStatus.partiallyFilled ||
-          latest.status == OrderStatus.cancelled ||
+      if (latest.status == OrderStatus.filled) {
+        return latest;
+      }
+      if (latest.status == OrderStatus.cancelled ||
           latest.status == OrderStatus.rejected) {
+        if (latest.executedShares > 0 && latest.executedPrice > 0) {
+          return OrderResult(
+            success: true,
+            clientOrderId: latest.clientOrderId,
+            status: OrderStatus.partiallyFilled,
+            message: latest.message,
+            executedPrice: latest.executedPrice,
+            executedShares: latest.executedShares,
+            fee: latest.fee,
+          );
+        }
         return latest;
       }
     }
     try {
-      await cancelOrder(orderId);
+      final cancelData = await cancelOrder(orderId);
+      var reconciled = _resultFromOrderPayload(cancelData, clientOrderId);
+      if (reconciled.status == OrderStatus.filled &&
+          reconciled.executedShares > 0 &&
+          reconciled.executedPrice > 0) {
+        return reconciled;
+      }
+      if (reconciled.executedShares <= 0 && latest.executedShares > 0) {
+        try {
+          reconciled = await queryOrder(
+            orderId,
+            fallbackClientOrderId: clientOrderId,
+          );
+        } catch (_) {
+          reconciled = latest;
+        }
+      }
+      final best = reconciled.executedShares >= latest.executedShares
+          ? reconciled
+          : latest;
+      if (best.status == OrderStatus.filled &&
+          best.executedShares > 0 &&
+          best.executedPrice > 0) {
+        return best;
+      }
+      if (best.executedShares > 0 && best.executedPrice > 0) {
+        return OrderResult(
+          success: true,
+          clientOrderId: clientOrderId,
+          status: OrderStatus.partiallyFilled,
+          message: '委托超时已撤余单，部分成交 ${best.executedShares} 股',
+          executedPrice: best.executedPrice,
+          executedShares: best.executedShares,
+          fee: best.fee,
+        );
+      }
       return OrderResult(
         success: false,
         clientOrderId: clientOrderId,
@@ -358,14 +426,32 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
         fee: 0,
       );
     } catch (error) {
+      // Broker may reject cancel because the order filled during the cancel race.
+      try {
+        final finalState = await queryOrder(
+          orderId,
+          fallbackClientOrderId: clientOrderId,
+        );
+        if (finalState.status == OrderStatus.filled &&
+            finalState.executedShares > 0 &&
+            finalState.executedPrice > 0) {
+          return finalState;
+        }
+        if (finalState.executedShares > latest.executedShares) {
+          latest = finalState;
+        }
+      } catch (_) {}
+      final hasPartial = latest.executedShares > 0 && latest.executedPrice > 0;
       return OrderResult(
-        success: false,
+        success: hasPartial,
         clientOrderId: clientOrderId,
-        status: OrderStatus.submitted,
-        message: '委托挂单超时且自动撤单异常，请人工核对券商端: $error',
-        executedPrice: 0,
-        executedShares: 0,
-        fee: 0,
+        status: hasPartial ? OrderStatus.partiallyFilled : OrderStatus.submitted,
+        message: hasPartial
+            ? '部分成交 ${latest.executedShares} 股但余单撤单异常，请人工核对券商端: $error'
+            : '委托挂单超时且自动撤单异常，请人工核对券商端: $error',
+        executedPrice: hasPartial ? latest.executedPrice : 0,
+        executedShares: hasPartial ? latest.executedShares : 0,
+        fee: hasPartial ? latest.fee : 0,
       );
     }
   }
@@ -395,18 +481,31 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
       final map = Map<String, dynamic>.from(item);
       final shares = (map['shares'] as num?)?.toInt() ?? 0;
       if (shares <= 0) continue;
-      final availableShares = (map['available_shares'] as num?)?.toInt() ?? shares;
-      final hands = (shares / 100).round().clamp(1, 1 << 30);
-      final reservedHands =
-          ((shares - availableShares).clamp(0, shares) / 100).floor();
-      final costPrice = (map['cost_price'] as num?)?.toDouble() ?? 0.0;
-      final currentPrice = (map['current_price'] as num?)?.toDouble() ?? costPrice;
       final symbol = map['symbol']?.toString() ?? '';
+      final isDeriv = MarketRules.isDerivative(symbol);
+      final availableShares = (map['available_shares'] as num?)?.toInt() ?? shares;
+      final hands = isDeriv ? shares : (shares / 100).round().clamp(1, 1 << 30);
+      final reservedHands = isDeriv
+          ? (shares - availableShares).clamp(0, shares)
+          : ((shares - availableShares).clamp(0, shares) / 100).floor();
+      final costPrice = (map['cost_price'] as num?)?.toDouble() ?? 0.0;
+      final prev = previousBySymbol[symbol.toUpperCase()];
+      final rawCurrent = (map['current_price'] as num?)?.toDouble();
+      final currentPrice = (rawCurrent != null && rawCurrent > 0)
+          ? rawCurrent
+          : (prev != null && prev.currentPrice > 0 ? prev.currentPrice : costPrice);
       final name = map['name']?.toString().isNotEmpty == true
           ? map['name'].toString()
           : symbol;
-      final side = map['side']?.toString() ?? 'long';
-      final prev = previousBySymbol[symbol.toUpperCase()];
+      final sideStr = map['side']?.toString() ?? 'long';
+      final posSide = sideStr == 'short' ? PositionSide.short : PositionSide.long;
+      final multiplier =
+          (map['contract_multiplier'] as num?)?.toDouble() ??
+          prev?.contractMultiplier ??
+          1.0;
+      final remoteAtr = (map['atr'] as num?)?.toDouble();
+      final preservedAtr =
+          (remoteAtr != null && remoteAtr > 0) ? remoteAtr : (prev?.atr ?? 0.0);
       final parsedBuyTime = DateTime.tryParse(
         map['buy_time']?.toString() ?? map['open_time']?.toString() ?? '',
       );
@@ -443,12 +542,15 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
           currentPrice: currentPrice,
           amount: hands,
           reservedHands: reservedHands,
+          entryFeeRemaining: prev?.entryFeeRemaining,
           buyTime: preservedBuyTime,
-          atr: prev?.atr ?? 0.0,
+          atr: preservedAtr,
           highestPriceSinceBuy: highest,
           lowestPriceSinceBuy: lowest,
           priceHistory: history,
-          slotType: side == 'short' ? '实盘空头仓' : '实盘直连仓',
+          side: posSide,
+          contractMultiplier: multiplier > 0 ? multiplier : 1.0,
+          slotType: posSide == PositionSide.short ? '实盘空头仓' : '实盘直连仓',
         ),
       );
     }
@@ -491,6 +593,10 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     );
     _lastAccount = account;
     return account;
+  }
+
+  void resetCircuitBreaker() {
+    _circuitBreakerActive = false;
   }
 
   @override

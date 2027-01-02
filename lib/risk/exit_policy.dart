@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import '../market/exchange_calendar.dart';
 import '../market_models.dart';
 import 'risk_switch_config.dart';
 import 'trade_payoff.dart';
@@ -119,18 +120,28 @@ class ExitPolicy {
     if (!isOvernight) return false;
 
     final market = MarketRules.resolveRegion(pos.symbol);
-    final valid = dailyCandles
-        .where(
-          (c) =>
-              c.isValid &&
-              c.isComplete &&
-              c.symbol == pos.symbol &&
-              c.market == market &&
-              !c.closeTime.isAfter(nowUtc) &&
-              (c.source == DataSourceKind.live ||
-                  c.source == DataSourceKind.cache),
-        )
-        .toList()
+    AdjustmentMode? adjustment;
+    final byDate = <DateTime, MarketCandle>{};
+    for (final c in dailyCandles) {
+      if (!c.isValid ||
+          !c.isComplete ||
+          c.symbol != pos.symbol ||
+          c.market != market ||
+          c.closeTime.isAfter(nowUtc) ||
+          (c.source != DataSourceKind.live &&
+              c.source != DataSourceKind.cache)) {
+        continue;
+      }
+      if (adjustment != null && adjustment != c.adjustment) return false;
+      adjustment = c.adjustment;
+      final local = ExchangeCalendar.localDateTime(market, c.closeTime);
+      final dayKey = DateTime.utc(local.year, local.month, local.day);
+      final existing = byDate[dayKey];
+      if (existing == null || c.closeTime.isAfter(existing.closeTime)) {
+        byDate[dayKey] = c;
+      }
+    }
+    final valid = byDate.values.toList()
       ..sort((a, b) => a.closeTime.compareTo(b.closeTime));
     final isEtf = MarketRules.isEtf(pos.symbol);
     final period = isEtf ? 20 : 50;

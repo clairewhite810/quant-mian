@@ -247,6 +247,9 @@ class InMemoryBrokerGateway:
                     "available_shares": int(p["available_shares"]),
                     "cost_price": round(float(p["cost_price"]), 6),
                     "current_price": round(float(p["current_price"]), 6),
+                    "highest_price": round(
+                        float(p.get("highest_price", p["current_price"])), 6
+                    ),
                     "contract_multiplier": float(p["contract_multiplier"]),
                     "margin_used": round(float(p["margin_used"]), 4),
                     "buy_time": p.get("buy_time"),
@@ -255,8 +258,28 @@ class InMemoryBrokerGateway:
                 if p["shares"] > 0
             ]
 
+    @staticmethod
+    def _validate_action_offset_pair(payload: BrokerOrderRequest) -> None:
+        is_open = payload.offset == "open"
+        valid = (
+            (payload.side == "long" and ((is_open and payload.action == "buy") or (not is_open and payload.action == "sell")))
+            or (payload.side == "short" and ((is_open and payload.action == "sell") or (not is_open and payload.action == "buy")))
+        )
+        if not valid:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "invalid_action_offset_pair",
+                    "message": (
+                        f"Inconsistent order fields: action={payload.action}, "
+                        f"side={payload.side}, offset={payload.offset}"
+                    ),
+                },
+            )
+
     def submit_order(self, payload: BrokerOrderRequest) -> dict[str, Any]:
         clean_symbol = validate_symbol(payload.symbol)
+        self._validate_action_offset_pair(payload)
         with self._lock:
             existing = self._orders_by_client_id.get(payload.client_order_id)
             if existing is not None:
@@ -350,6 +373,7 @@ class InMemoryBrokerGateway:
                         "available_shares": payload.shares,
                         "cost_price": payload.price,
                         "current_price": payload.price,
+                        "highest_price": payload.price,
                         "contract_multiplier": payload.contract_multiplier,
                         "margin_used": notional,
                         "buy_time": datetime.now(timezone.utc).isoformat(),
@@ -364,6 +388,10 @@ class InMemoryBrokerGateway:
                     pos["available_shares"] += payload.shares
                     pos["cost_price"] = weighted_cost
                     pos["current_price"] = payload.price
+                    pos["highest_price"] = max(
+                        float(pos.get("highest_price", payload.price)),
+                        payload.price,
+                    )
                     pos["margin_used"] += notional
                 self._today_pnl -= fee
                 return self._record_order(

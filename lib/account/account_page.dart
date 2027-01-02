@@ -761,6 +761,8 @@ class _AccountPageState extends State<AccountPage> with WidgetsBindingObserver {
                           : () => action(() async {
                                 await DatabaseHelper.instance
                                     .resetCircuitBreakerCooldown();
+                                BrokerRouter.instance.liveApiAdapter
+                                    .resetCircuitBreaker();
                                 message = '已手动解除熔断冷却并重置当前风控基线';
                               }),
                       child: const Text('一键解除熔断冷却'),

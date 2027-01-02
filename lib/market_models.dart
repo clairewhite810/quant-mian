@@ -101,6 +101,7 @@ class MarketRules {
     return clean.startsWith("51") ||
         clean.startsWith("159") ||
         clean.startsWith("588") ||
+        clean.startsWith("589") ||
         clean.startsWith("56") ||
         clean.startsWith("15");
   }
@@ -164,7 +165,8 @@ class MarketRules {
     return clean.startsWith("300") ||
         clean.startsWith("301") ||
         clean.startsWith("688") ||
-        clean.startsWith("588");
+        clean.startsWith("588") ||
+        clean.startsWith("589");
   }
 
   static double priceLimitRatio(String symbol) {
@@ -224,15 +226,37 @@ class MarketRules {
     if (cleanName.contains("黄金") ||
         cleanName.contains("上海金") ||
         cleanName.contains("金ETF") ||
-        cleanCode.startsWith("5188")) {
+        cleanCode.startsWith("5188") ||
+        cleanCode == "159934" ||
+        cleanCode == "159937") {
       return "THEME_GOLD";
+    }
+    if (cleanName.contains("油气") ||
+        cleanName.contains("原油") ||
+        cleanName.contains("石油") ||
+        cleanName.contains("能源") ||
+        cleanName.contains("煤炭") ||
+        cleanName.contains("有色") ||
+        cleanCode == "159518" ||
+        cleanCode == "513350" ||
+        cleanCode == "162411" ||
+        cleanCode == "501018") {
+      return "THEME_ENERGY_RESOURCE";
     }
     if (cleanName.contains("恒生科技") ||
         cleanName.contains("恒指科技") ||
         cleanName.contains("港股科技") ||
         cleanName.contains("港股通科技") ||
         cleanName.contains("恒生互联网") ||
-        cleanName.contains("中概互联")) {
+        cleanName.contains("中概互联") ||
+        cleanCode == "513180" ||
+        cleanCode == "513130" ||
+        cleanCode == "513330" ||
+        cleanCode == "513050" ||
+        cleanCode == "159740" ||
+        cleanCode == "159742" ||
+        cleanCode == "159605" ||
+        cleanCode == "159792") {
       return "THEME_HK_TECH";
     }
     if (cleanName.contains("恒生医疗") ||
@@ -242,7 +266,10 @@ class MarketRules {
         cleanName.contains("生物科技") ||
         cleanName.contains("医药") ||
         cleanName.contains("药业") ||
-        cleanName.contains("医疗")) {
+        cleanName.contains("医疗") ||
+        cleanCode == "159570" ||
+        cleanCode == "513120" ||
+        cleanCode == "159892") {
       return "THEME_HK_BIOMED";
     }
     if (cleanName.contains("纳指") ||
@@ -296,7 +323,8 @@ class MarketRules {
     if (cleanName.contains("科创50") ||
         cleanName.contains("科创100") ||
         cleanName.startsWith("科创") ||
-        cleanCode.startsWith("588")) {
+        cleanCode.startsWith("588") ||
+        cleanCode.startsWith("589")) {
       return "THEME_STAR50";
     }
     if (cleanName.contains("创业板")) {
@@ -1082,12 +1110,18 @@ class TradeOrder {
     this.reasonSnapshot = "人工模拟委托",
     DateTime? createTime,
     this.side = PositionSide.long,
-    this.offset = OrderOffsetFlag.open,
+    OrderOffsetFlag? offset,
     this.contractMultiplier = 1.0,
     this.marginRatio = 1.0,
     this.approvedPositionCapRatio,
     this.approvedT1ExposureCapRatio,
-  }) : createTime = (createTime ?? DateTime.now()).toUtc();
+  }) : offset =
+           offset ??
+           ((side == PositionSide.long && action == OrderAction.sell) ||
+                   (side == PositionSide.short && action == OrderAction.buy)
+               ? OrderOffsetFlag.close
+               : OrderOffsetFlag.open),
+       createTime = (createTime ?? DateTime.now()).toUtc();
 
   bool get isValid {
     final bool isDeriv = MarketRules.isDerivative(symbol);
