@@ -120,6 +120,14 @@ void main() {
     );
     expect(
       IntradayPolicy.entryBlock('600000', now: DateTime.utc(2026, 12, 31, 2)),
+      isNull,
+    );
+    expect(
+      ExchangeCalendar.nextTradingDate(MarketRegion.aShare, DateTime.utc(2026, 12, 31)),
+      DateTime.utc(2027, 1, 4),
+    );
+    expect(
+      IntradayPolicy.entryBlock('600000', now: DateTime.utc(2027, 12, 31, 2)),
       contains('日历未核验'),
     );
     expect(

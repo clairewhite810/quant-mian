@@ -519,20 +519,25 @@ void main() {
             );
           }
           if (req.url.path == '/v1/broker/positions') {
-            return http.Response(
-              jsonEncode([
-                {
-                  'symbol': '159577',
-                  'name': '美国50ETF汇添富',
-                  'side': 'long',
-                  'shares': 3000,
-                  'available_shares': 3000,
-                  'cost_price': 1.63,
-                  'current_price': px,
-                  'buy_time': '2027-01-04T06:26:00Z',
-                },
-              ]),
+            // Match FastAPI default Content-Type (application/json without charset)
+            // to verify UTF-8 decoding of Chinese instrument names.
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode([
+                  {
+                    'symbol': '159577',
+                    'name': '美国50ETF汇添富',
+                    'side': 'long',
+                    'shares': 3000,
+                    'available_shares': 3000,
+                    'cost_price': 1.63,
+                    'current_price': px,
+                    'buy_time': '2027-01-04T06:26:00Z',
+                  },
+                ]),
+              ),
               200,
+              headers: const {'content-type': 'application/json'},
             );
           }
           return http.Response('{}', 404);
@@ -543,6 +548,7 @@ void main() {
       expect(rec['gatewayMode'], 'paper_gateway');
       expect(rec['isLiveBroker'], isFalse);
       expect(adapter.cachedPositions.length, 1);
+      expect(adapter.cachedPositions.first.name, '美国50ETF汇添富');
       expect(
         adapter.cachedPositions.first.buyTime,
         DateTime.utc(2027, 1, 4, 6, 26),
@@ -553,6 +559,7 @@ void main() {
       clock = DateTime.utc(2027, 1, 5, 3, 0);
       px = 1.65;
       final second = await adapter.queryPositions();
+      expect(second.first.name, '美国50ETF汇添富');
       expect(second.first.buyTime, DateTime.utc(2027, 1, 4, 6, 26));
       expect(second.first.highestPriceSinceBuy, 1.68);
       expect(second.first.currentPrice, 1.65);

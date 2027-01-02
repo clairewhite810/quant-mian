@@ -194,6 +194,9 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     }
   }
 
+  static String _decodeBody(http.Response response) =>
+      utf8.decode(response.bodyBytes, allowMalformed: true);
+
   @override
   Future<OrderResult> submitOrder(TradeOrder order) async {
     if (!order.isValid) {
@@ -237,13 +240,14 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
           success: false,
           clientOrderId: order.clientOrderId,
           status: OrderStatus.rejected,
-          message: '实盘网关拒绝(${response.statusCode}): ${response.body}',
+          message: '实盘网关拒绝(${response.statusCode}): ${_decodeBody(response)}',
           executedPrice: 0,
           executedShares: 0,
           fee: 0,
         );
       }
-      final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      final data =
+          Map<String, dynamic>.from(jsonDecode(_decodeBody(response)) as Map);
       final orderId = data['order_id']?.toString() ?? '';
       var result = _resultFromOrderPayload(data, order.clientOrderId);
       if ((result.status == OrderStatus.submitted ||
@@ -304,7 +308,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError('查询实盘委托状态失败(${response.statusCode})');
     }
-    final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    final data =
+        Map<String, dynamic>.from(jsonDecode(_decodeBody(response)) as Map);
     return _resultFromOrderPayload(data, fallbackClientOrderId);
   }
 
@@ -374,7 +379,7 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError('查询实盘持仓失败(${response.statusCode})');
     }
-    final decoded = jsonDecode(response.body);
+    final decoded = jsonDecode(_decodeBody(response));
     final list = decoded is List
         ? decoded
         : (decoded is Map && decoded['positions'] is List
@@ -460,7 +465,8 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError('查询实盘账户失败(${response.statusCode})');
     }
-    final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    final data =
+        Map<String, dynamic>.from(jsonDecode(_decodeBody(response)) as Map);
     _gatewayMode = data['gateway_mode']?.toString() ?? 'unknown';
     _isGatewayRealBroker = data['is_live_broker'] == true;
     final initialCapital = (data['initial_capital'] as num?)?.toDouble() ?? 0.0;
@@ -514,9 +520,9 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
         .post(_uri(path), headers: _signedHeaders('POST', path))
         .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('撤单失败(${response.statusCode}): ${response.body}');
+      throw StateError('撤单失败(${response.statusCode}): ${_decodeBody(response)}');
     }
-    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    return Map<String, dynamic>.from(jsonDecode(_decodeBody(response)) as Map);
   }
 
   Future<Map<String, dynamic>> cancelAllOrders() async {
@@ -525,9 +531,9 @@ class LiveApiBrokerAdapter implements BaseBrokerAdapter {
         .post(_uri(path), headers: _signedHeaders('POST', path))
         .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('一键全撤失败(${response.statusCode}): ${response.body}');
+      throw StateError('一键全撤失败(${response.statusCode}): ${_decodeBody(response)}');
     }
-    return Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+    return Map<String, dynamic>.from(jsonDecode(_decodeBody(response)) as Map);
   }
 
   Future<bool> testConnection() async {
